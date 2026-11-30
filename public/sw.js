@@ -1,29 +1,34 @@
 /**
- * Service Worker：只缓存静态资源，绝不碰 API。
+ * Service Worker：只缓存静态资源，绝不碰 API，绝不缓存 HTML。
  *
- * 这里有一条绝对不能违反的规则：
- *   **不拦截任何非 GET 请求，不拦截跨域请求。**
+ * 两条铁律，都是踩过坑换来的：
  *
- * 为什么：这个应用靠流式接口（SSE）拿模型输出。一旦把 POST /chat/completions
- * 也塞进 Service Worker，响应会先被缓冲再交回页面，流式输出就退化成「等很久然后
- * 一次性蹦出来」，甚至直接挂住。跨域请求同理——那些是第三方接口，缓存与重写都可能
- * 改变其语义。
+ * 1) **不拦截任何非 GET 请求，不拦截跨域请求。**
+ *    这个应用靠流式接口（SSE）拿模型输出。一旦把 POST /chat/completions
+ *    也塞进 Service Worker，响应会先被缓冲再交回页面，流式输出就退化成
+ *    「等很久然后一次性蹦出来」，甚至直接挂住。
  *
- * 所以缓存策略只有一层：同源 GET 静态资源走 Cache-First，其余一律放行。
- * 没有离线策略、没有后台同步、没有推送——这个应用不需要，也不该假装需要。
+ * 2) **导航请求（HTML）永远走网络优先，且不预缓存。**
+ *    这条是白屏事故的直接教训：曾经把 '/' 放进预缓存并 Cache-First，
+ *    结果浏览器一直吐旧版 index.html，而旧 HTML 引用的 JS 文件名带
+ *    contenthash、部署后已经不存在了 → 脚本 404 → React 挂不上 → 白屏。
+ *    而且因为缓存名没变，activate 清不掉它，等于永久锁死在旧版本。
+ *
+ * 所以策略分成两类：
+ *   - HTML（导航）  → Network-First，拿不到才回落缓存，且缓存常被替换
+ *   - 带 hash 的静态资源 → Cache-First（hash 变了文件名就变，不存在旧版被命中）
  */
 
-/** 缓存名带版本号；改策略或换资源时必须改它，否则旧缓存会一直命中。 */
-const CACHE = 'chat-demo-static-v1'
+/** 缓存名带版本号；改策略时必须改它，否则旧缓存清不掉。 */
+const CACHE = 'tale-forge-static-v2'
 
 /**
  * 预缓存清单。
  *
- * 只放「必然存在且很少变」的东西：图标与 manifest。
- * 主 JS/CSS 的文件名带 contenthash，构建时就变了，
- * 没法在这里写死——它们由运行时缓存顺带存下来。
+ * 只放图标与 manifest——它们路径固定、内容几乎不变。
+ * 绝不包含 '/' 或任何 .html：HTML 必须每次回源，否则用户会卡在旧版本。
  */
-const PRECACHE = ['/', '/manifest.json', '/icons/icon-192x192.png', '/icons/icon-512x512.png']
+const PRECACHE = ['/manifest.json', '/icons/icon-192x192.png', '/icons/icon-512x512.png']
 
 /** 这些路径永远不缓存：接口、以及任何看起来像 API 的路径。 */
 const NEVER_CACHE = ['/api/', '/anthropic/', '/chat/completions']
@@ -50,12 +55,76 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       const names = await caches.keys()
+      // 删掉所有非当前版本的缓存；v1 那批就这么清掉
       await Promise.all(
         names.filter((name) => name !== CACHE).map((name) => caches.delete(name))
       )
       await self.clients.claim()
     })()
   )
+})
+
+/**
+ * 导航请求：网络优先。
+ *
+ * 拿到网络响应就用它并顺手更新缓存；网络失败才回落缓存里的那份。
+ * 这样部署新版后用户刷新一次就能拿到新 HTML，不会被旧缓存困住。
+ */
+const handleNavigate = async (request) => {
+  const cache = await caches.open(CACHE)
+  try {
+    // cache: 'no-store' 让浏览器也别拿自己的 HTTP 缓存糊弄我们，
+    // 否则「网络优先」在网络层就被 HTTP 缓存截胡了
+    const response = await fetch(request, { cache: 'no-store' })
+    if (response.ok) {
+      cache.put(request, response.clone()).catch(() => {})
+    }
+    return response
+  } catch {
+    const cached = await cache.match(request)
+    if (cached) {
+      return cached
+    }
+    return new Response('离线，且没有可用的缓存页面。', {
+      status: 503,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    })
+  }
+}
+
+/** 静态资源：Cache-First。带 hash 的文件名，旧版不会被误命中。 */
+const handleStatic = async (request) => {
+  const cache = await caches.open(CACHE)
+  const cached = await cache.match(request)
+  if (cached) {
+    return cached
+  }
+  try {
+    const response = await fetch(request)
+    // 只缓存成功的同源响应；opaque 与异常都不存
+    if (response.ok && response.type === 'basic') {
+      cache.put(request, response.clone()).catch(() => {})
+    }
+    return response
+  } catch {
+    return new Response('资源不可用（离线且未缓存）', {
+      status: 504,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    })
+  }
+}
+
+/**
+ * 页面发现新版本时可以主动喊一声，让新 worker 立刻接管。
+ *
+ * 配合 main.tsx 里的逻辑：部署新版 → 用户下次打开 → 新 worker 装好 →
+ * 页面发 SKIP_WAITING → worker 跳过等待 → 页面刷新 → 拿到新 HTML。
+ * 没有这条，新 worker 要等所有旧标签页关掉才上岗，用户会觉得「改了没生效」。
+ */
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting()
+  }
 })
 
 self.addEventListener('fetch', (event) => {
@@ -79,29 +148,11 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // 4) 静态资源：Cache-First，未命中则取网络并顺手存下。
+  // 4) 导航请求走网络优先，其余静态资源走 Cache-First。
+  //
+  // 判据用 request.mode === 'navigate'：这是浏览器对「打开一个页面」的
+  // 明确标记，比按扩展名猜路径可靠得多。
   event.respondWith(
-    (async () => {
-      const cache = await caches.open(CACHE)
-      const cached = await cache.match(request)
-      if (cached) {
-        return cached
-      }
-      try {
-        const response = await fetch(request)
-        // 只缓存成功的同源响应；opaque 与异常都不存
-        if (response.ok && response.type === 'basic') {
-          // clone 是因为响应体只能读一次
-          cache.put(request, response.clone()).catch(() => {})
-        }
-        return response
-      } catch (error) {
-        // 离线且没缓存：给出一个明确的失败，而不是让页面卡住
-        return new Response('资源不可用（离线且未缓存）', {
-          status: 504,
-          headers: { 'content-type': 'text/plain; charset=utf-8' },
-        })
-      }
-    })()
+    request.mode === 'navigate' ? handleNavigate(request) : handleStatic(request)
   )
 })
