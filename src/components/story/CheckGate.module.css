@@ -1,0 +1,68 @@
+/* 判定预兆：盖模态框之前先亮一句，让玩家有心理预期 */
+
+.omen {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: calc(var(--message-list-max-width) - 64px);
+  max-width: calc(100% - 32px);
+  margin: 0 auto 8px;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-bg-skeleton);
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-2);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  user-select: none;
+  animation: omen-in 320ms var(--ds-ease-in-out) both;
+}
+
+/* 呼吸点：一个会慢慢亮暗的小圆点，比纯文字更容易被余光捕捉到 */
+.omenDot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-brand-primary, var(--dsw-static-blue-500));
+  animation: omen-pulse 900ms ease-in-out infinite;
+}
+
+@keyframes omen-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes omen-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+/* 动效降级：系统开了「减少动态效果」时只保留淡入 */
+@media (prefers-reduced-motion: reduce) {
+  .omen {
+    animation: none;
+  }
+
+  .omenDot {
+    animation: none;
+    opacity: 0.8;
+  }
+}

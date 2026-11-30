@@ -1,0 +1,453 @@
+import { CLOCK_ADVANCE_RULE, WHEN_TO_CHECK } from './defaults.js'
+import type { Character, PromptSection, StoryCard } from './types.js'
+
+/**
+ * 系统提示拼装。
+ *
+ * 七段按固定顺序拼接，每段独立开关；auto 段从对应模块生成，manual 段用用户正文，
+ * fixed 段（输出协议）不可编辑。用户在 override 里写了内容就用 override。
+ *
+ * 拼装顺序有讲究：越靠前的内容模型记得越牢。所以边界（世界观）在前，
+ * 判定与角色居中，协议靠后，长期记忆最后（最近的内容权重最高）。
+ */
+
+/** 单段生成：返回空串表示这一段没有内容，拼装时跳过。 */
+const renderWorld = (card: StoryCard): string => {
+  const { world } = card
+  const lines: string[] = []
+  if (world.summary.trim()) {
+    lines.push(world.summary.trim())
+  }
+  // 摘要为空时退回到结构化字段，避免整段空白
+  if (!world.summary.trim()) {
+    if (world.name) {
+      lines.push(`世界：${world.name}`)
+    }
+    if (world.era) {
+      lines.push(`时代：${world.era}`)
+    }
+    if (world.geography) {
+      lines.push(`地理：${world.geography}`)
+    }
+  } else {
+    if (world.era) {
+      lines.push(`时代：${world.era}`)
+    }
+    if (world.geography) {
+      lines.push(`地理：${world.geography}`)
+    }
+  }
+  if (world.powerSystem.trim()) {
+    lines.push(`能力体系与代价：${world.powerSystem.trim()}`)
+  }
+  if (world.currency.trim()) {
+    lines.push(`货币：${world.currency.trim()}`)
+  }
+  if (world.conflict.trim()) {
+    lines.push(`当前冲突：${world.conflict.trim()}`)
+  }
+  if (world.taboos.length > 0) {
+    lines.push(`禁忌：${world.taboos.join('；')}`)
+  }
+  if (world.factions.length > 0) {
+    lines.push('势力：')
+    for (const faction of world.factions) {
+      const parts = [faction.name]
+      if (faction.goal) {
+        parts.push(`目标=${faction.goal}`)
+      }
+      if (faction.resources) {
+        parts.push(`资源=${faction.resources}`)
+      }
+      if (faction.stance) {
+        parts.push(`立场=${faction.stance}`)
+      }
+      lines.push(`- ${parts.join('，')}`)
+    }
+  }
+  // 常驻词条直接并入；其余靠关键词触发，不进系统提示
+  for (const entry of world.entries) {
+    if (entry.always && entry.content.trim()) {
+      lines.push(`【${entry.keywords[0] ?? '设定'}】${entry.content.trim()}`)
+    }
+  }
+  return lines.join('\n')
+}
+
+/** D20 与轻规则的判定说明分开写，措辞直接对应各自的档位。 */
+const renderRules = (card: StoryCard): string => {
+  const { rules } = card
+  const lines: string[] = []
+  switch (rules.system) {
+    case 'free':
+      lines.push('本作不给骰子。用三档判断行动：会成功 / 要付出代价 / 做不到。')
+      if (rules.requireCost) {
+        lines.push(
+          `每一轮必须付出至少一个代价，代价从这些里选：${(rules.costTypes.length ? rules.costTypes : ['时间', '资源', '关系', '暴露', '伤势']).join('、')}。`
+        )
+      }
+      lines.push('不要在正文里出现数值、「检定」「判定」这类词。')
+      break
+    case 'pbta2d6':
+      lines.push('判定用 2d6 加属性修正。')
+      for (const band of rules.bands) {
+        const range =
+          band.min === null
+            ? `≤${band.max}`
+            : band.max === null
+              ? `${band.min}+`
+              : `${band.min}–${band.max}`
+        lines.push(`${range} ${band.label}：${band.effect}`)
+      }
+      break
+    case 'd20':
+      lines.push('判定用 d20 加属性修正与熟练加值，对照难度（DC）。')
+      for (const step of rules.dcLadder) {
+        lines.push(`${step.label} DC ${step.value}：${step.example}`)
+      }
+      if (rules.advantage) {
+        lines.push('有明确有利或不利处境时，可以用优势或劣势（2d20 取高/取低）。')
+      }
+      if (rules.crits.success.length > 0) {
+        lines.push(`掷出 ${rules.crits.success.join('、')} 视为大成功，额外给一个合理收益。`)
+      }
+      if (rules.crits.failure.length > 0) {
+        lines.push(`掷出 ${rules.crits.failure.join('、')} 视为大失败，附带一个后果。`)
+      }
+      break
+    case 'custom':
+      lines.push(rules.customFormula.trim() || '判定方式见下。')
+      break
+  }
+  if (rules.combat) {
+    lines.push('战斗按回合推进，先确定谁先行动。')
+  }
+  if (rules.deathRule.trim()) {
+    lines.push(`失败与死亡的后果：${rules.deathRule.trim()}`)
+  }
+  if (rules.attributes.length > 0) {
+    lines.push(
+      `可用属性：${rules.attributes.map((attr) => `${attr.label}(${attr.key})`).join('、')}。`
+    )
+  }
+  // 判定清单只对需要骰子的规则集有意义；自由叙事本来就无骰
+  if (rules.system !== 'free') {
+    lines.push('')
+    lines.push(WHEN_TO_CHECK)
+  }
+  if (card.events.clocks.length > 0) {
+    lines.push('')
+    lines.push(CLOCK_ADVANCE_RULE)
+  }
+  return lines.join('\n')
+}
+
+/**
+ * 技能与装备的渲染。
+ *
+ * 只给模型「看得见」的信息，不给它计算公式：
+ * - 技能的 bonus 是叙事提示（「潜行 +2」），不是骰子修正——真正的数值在属性上；
+ * - 装备的 effect 允许是减益（「旧伤：敏捷检定 -1」），模型读到了才会在描写里体现。
+ *
+ * 旧卡的 skills / items 是纯字符串，仍然渲染，避免老数据丢信息。
+ */
+const renderSkillLines = (character: Character): string[] => {
+  const lines: string[] = []
+  for (const skill of character.skillDefs ?? []) {
+    if (!skill.name.trim()) {
+      continue
+    }
+    const bonus =
+      typeof skill.bonus === 'number' && skill.bonus !== 0
+        ? `（${skill.bonus > 0 ? '+' : ''}${skill.bonus}）`
+        : ''
+    const desc = skill.desc.trim() ? `：${skill.desc.trim()}` : ''
+    lines.push(`${skill.name.trim()}${bonus}${desc}`)
+  }
+  // 旧字段：只有名字
+  for (const name of character.skills ?? []) {
+    if (name.trim()) {
+      lines.push(name.trim())
+    }
+  }
+  return lines
+}
+
+const renderEquipmentLines = (character: Character): string[] => {
+  const lines: string[] = []
+  for (const item of character.equipment ?? []) {
+    if (!item.name.trim() && !item.effect.trim()) {
+      continue
+    }
+    const type = item.type.trim() ? `[${item.type.trim()}]` : ''
+    const effect = item.effect.trim() ? `：${item.effect.trim()}` : ''
+    lines.push(`${type}${item.name.trim()}${effect}`)
+  }
+  for (const name of character.items ?? []) {
+    if (name.trim()) {
+      lines.push(name.trim())
+    }
+  }
+  return lines
+}
+
+/** 角色卡只写会改变行为的部分：动机、恐惧、底线、说话方式。 */
+const renderCast = (card: StoryCard): string => {
+  const { cast, rules } = card
+  const lines: string[] = []
+  const describe = (character: Character, heading: string) => {
+    const { role, motive, fear, bottomLine, voice, attrs, pronoun } = character
+    const name = heading
+    const parts = [`${name}${role ? `（${role}）` : ''}`]
+    // 代词只在玩家填了的时候写进去；没填就不约束，别替模型做主
+    if (pronoun?.trim()) {
+      parts.push(`代称=${pronoun.trim()}`)
+    }
+    if (motive) {
+      parts.push(`动机=${motive}`)
+    }
+    if (fear) {
+      parts.push(`恐惧=${fear}`)
+    }
+    if (bottomLine) {
+      parts.push(`底线=${bottomLine}`)
+    }
+    if (voice) {
+      parts.push(`说话=${voice}`)
+    }
+    if (rules.attributes.length > 0) {
+      const stats = rules.attributes
+        .map((def) => `${def.label}${attrs[def.key] ?? 0}`)
+        .join(' ')
+      parts.push(`[${stats}]`)
+    }
+    lines.push(`- ${parts.join('，')}`)
+    // 技能与装备单独缩进成子行：塞进上面那行会让角色描述长到读不动
+    const skills = renderSkillLines(character)
+    if (skills.length > 0) {
+      lines.push(`  · 技能：${skills.join('；')}`)
+    }
+    const equipment = renderEquipmentLines(character)
+    if (equipment.length > 0) {
+      lines.push(`  · 装备与状态：${equipment.join('；')}`)
+    }
+  }
+
+  // 玩家角色只写一次：先起标题行，再在标题行里带上完整字段，
+  // 不再额外 describe 一行，避免同名内容重复占 token。
+  const player = cast.player
+  describe(player, `玩家角色${player.name ? `：${player.name}` : ''}`)
+  if (cast.npcs.length > 0) {
+    lines.push('在场与相关 NPC：')
+    for (const npc of cast.npcs) {
+      describe(npc, npc.name)
+    }
+  }
+  if (cast.relations.length > 0) {
+    const nameOf = (id: string) =>
+      id === player.id ? player.name || '主角' : (cast.npcs.find((n) => n.id === id)?.name ?? id)
+    const kindLabel: Record<string, string> = {
+      trust: '信任',
+      hostile: '敌意',
+      debt: '亏欠',
+      exploit: '利用',
+      love: '爱慕',
+      fear: '畏惧',
+      rival: '竞争',
+      kin: '亲缘',
+    }
+    lines.push('关系（标【隐】的是玩家不知道的）：')
+    for (const relation of cast.relations) {
+      const note = relation.note ? `：${relation.note}` : ''
+      lines.push(
+        `- ${nameOf(relation.from)} → ${nameOf(relation.to)} ${kindLabel[relation.kind] ?? relation.kind}(强度${relation.intensity})${relation.secret ? '【隐】' : ''}${note}`
+      )
+    }
+  }
+  return lines.join('\n')
+}
+
+/** 事件：只注入进行中的线，以及还没填满的时钟。 */
+const renderEvents = (card: StoryCard): string => {
+  const { events } = card
+  const lines: string[] = []
+  if (events.arc.title || events.arc.goal) {
+    lines.push(
+      `主线（第 ${events.arc.act} 幕）${events.arc.title ? `：${events.arc.title}` : ''}${events.arc.goal ? `，目标：${events.arc.goal}` : ''}`
+    )
+  }
+  const active = events.threads.filter((thread) => thread.status === 'active')
+  if (active.length > 0) {
+    lines.push('进行中的支线：')
+    for (const thread of active) {
+      lines.push(`- ${thread.name}${thread.hook ? `：${thread.hook}` : ''}`)
+    }
+  }
+  if (events.clocks.length > 0) {
+    lines.push('倒计时（填满就会出事，你的叙事要让它们朝满格走）：')
+    for (const clock of events.clocks) {
+      const filled = card.state.live.clockProgress[clock.id] ?? clock.filled
+      lines.push(
+        `- ${clock.name} ${filled}/${clock.total}${clock.advanceOn ? `（${clock.advanceOn}推进）` : ''}${clock.onFull ? `；满格时：${clock.onFull}` : ''}`
+      )
+    }
+  }
+  return lines.join('\n')
+}
+
+const POV_LABEL: Record<string, string> = {
+  first: '第一人称',
+  third: '第三人称限知',
+  omniscient: '全知视角',
+}
+const LENGTH_LABEL: Record<string, string> = {
+  short: '短（200–400 字）',
+  medium: '中（600–900 字）',
+  long: '长（1200 字以上）',
+}
+const PACING_LABEL: Record<string, string> = {
+  plot: '推进优先',
+  description: '描写优先',
+  dialogue: '对话优先',
+}
+
+const renderNarrative = (card: StoryCard): string => {
+  const { narrative } = card
+  const lines = [
+    `视角：${POV_LABEL[narrative.pov] ?? narrative.pov}；时态：${narrative.tense === 'past' ? '过去时' : '现在时'}。`,
+    `单轮篇幅：${LENGTH_LABEL[narrative.length] ?? narrative.length}。`,
+    `节奏：${PACING_LABEL[narrative.pacing] ?? narrative.pacing}。`,
+  ]
+  if (narrative.tone.trim()) {
+    lines.push(`文风：${narrative.tone.trim()}`)
+  }
+  if (!narrative.autoPlay) {
+    lines.push('不替玩家角色做决定，不替他说话。')
+  }
+  return lines.join('\n')
+}
+
+/**
+ * 态度表。
+ *
+ * 为什么放进系统提示而不是只放 reminder：
+ * 实测模型在真实游玩里几乎不写 [[attitude:]]——它根本不知道存在一张
+ * 「需要自己维护的表」。reminder 里只报在场者，它看到的是一个读数，不是一个状态。
+ * 把整张表摆出来，它才会意识到这是要更新的东西。
+ *
+ * 只渲染有名字的 NPC；值统一带符号，方便模型照着改。
+ */
+const renderAttitudes = (card: StoryCard): string => {
+  const { attitudes } = card.state.memory
+  const rows = card.cast.npcs
+    .filter((npc) => npc.name.trim() !== '')
+    .map((npc) => ({
+      name: npc.name.trim(),
+      value: attitudes[npc.id],
+    }))
+    .filter((row) => row.value !== undefined)
+  if (rows.length === 0) {
+    return ''
+  }
+  const lines = ['NPC 对玩家的当前态度（-3 敌视 ～ 0 中立 ～ 3 亲近）：']
+  for (const row of rows) {
+    const value = row.value as number
+    lines.push(`- ${row.name} ${value > 0 ? '+' : ''}${value}`)
+  }
+  lines.push('这张表由你的 [[attitude:]] 标记维护；不写标记，上面的数字永远不会变。')
+  return lines.join('\n')
+}
+
+/** 长期记忆：已确立的事实与近期摘要，放在最后压轴。 */
+const renderMemory = (card: StoryCard): string => {
+  const { memory } = card.state
+  const lines: string[] = []
+  const attitudes = renderAttitudes(card)
+  if (attitudes) {
+    lines.push(attitudes)
+  }
+  if (memory.facts.length > 0) {
+    lines.push('已确立的事实（不可推翻）：')
+    for (const fact of memory.facts) {
+      lines.push(`- ${fact}`)
+    }
+  }
+  if (memory.summary.length > 0) {
+    lines.push('最近发生的事：')
+    for (const item of memory.summary) {
+      lines.push(`- ${item}`)
+    }
+  }
+  return lines.join('\n')
+}
+
+/** 按 source 生成 auto 段；manual / fixed 段直接用 content 或 override。 */
+const renderSection = (section: PromptSection, card: StoryCard): string => {
+  if (!section.enabled) {
+    return ''
+  }
+  // 用户覆写优先于一切生成内容
+  if (section.override?.trim()) {
+    return section.override.trim()
+  }
+  switch (section.mode) {
+    case 'auto':
+      switch (section.source) {
+        case 'world':
+          return renderWorld(card)
+        case 'rules':
+          return renderRules(card)
+        case 'cast':
+          return renderCast(card)
+        case 'events':
+          return renderEvents(card)
+        case 'narrative':
+          return renderNarrative(card)
+        case 'state':
+          return renderMemory(card)
+        default:
+          return section.content.trim()
+      }
+    case 'manual':
+    case 'fixed':
+      return section.content.trim()
+  }
+}
+
+/** 空段落统一用标题包一层，方便模型区分来源。 */
+const withTitle = (section: PromptSection, body: string): string =>
+  body ? `【${section.title}】\n${body}` : ''
+
+/**
+ * 拼出一张故事卡的系统提示。
+ * 超过 budget 时只做提醒，不截断——截断比超预算更伤质量。
+ */
+export const buildSystemPrompt = (card: StoryCard): string => {
+  const parts: string[] = []
+  for (const section of card.prompt.sections) {
+    const body = renderSection(section, card)
+    const block = withTitle(section, body)
+    if (block) {
+      parts.push(block)
+    }
+  }
+  if (card.prompt.forbidden.trim()) {
+    parts.push(`【禁止事项】\n${card.prompt.forbidden.trim()}`)
+  }
+  return parts.join('\n\n')
+}
+
+/** 估算字数（按字符计），供编辑器显示预算。 */
+export const promptLength = (card: StoryCard): number => buildSystemPrompt(card).length
+
+/** 逐段的当前文本，供只读预览与开关面板使用。 */
+export const describeSections = (
+  card: StoryCard
+): { id: string; title: string; enabled: boolean; mode: PromptSection['mode']; length: number }[] =>
+  card.prompt.sections.map((section) => ({
+    id: section.id,
+    title: section.title,
+    enabled: section.enabled,
+    mode: section.mode,
+    length: renderSection(section, card).length,
+  }))
