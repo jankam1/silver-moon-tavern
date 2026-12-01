@@ -433,9 +433,19 @@ const effectiveSection = (section: PromptSection, card: StoryCard): string =>
 const renderSection = (section: PromptSection, card: StoryCard): string =>
   section.enabled ? effectiveSection(section, card) : ''
 
-/** 空段落统一用标题包一层，方便模型区分来源。 */
-const withTitle = (section: PromptSection, body: string): string =>
-  body ? `【${section.title}】\n${body}` : ''
+/**
+ * 空段落统一用标题包一层，方便模型区分来源。
+ *
+ * 正文自己已经以同名标题开头时不再叠加——输出协议常量本身就带
+ * 【输出协议】这一行，再包一层会拼出两个连续的相同标题，
+ * 既浪费 token，也让模型以为有两段协议。
+ */
+const withTitle = (section: PromptSection, body: string): string => {
+  if (!body) {
+    return ''
+  }
+  return body.startsWith(`【${section.title}】`) ? body : `【${section.title}】\n${body}`
+}
 
 /** 是不是进 System 的静态段。 */
 const isStaticSection = (section: PromptSection): boolean => section.mode !== 'dynamic'

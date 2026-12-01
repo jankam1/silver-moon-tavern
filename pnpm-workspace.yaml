@@ -1,2 +1,7 @@
+# pnpm 10+ 把「允许哪些依赖跑构建脚本」移到了这里，
+# package.json 里的 pnpm.onlyBuiltDependencies 已经不再被读取。
+#
+# esbuild 需要跑 postinstall 安装它的平台二进制；不允许的话
+# verify 与 rspack 都会拿不到可执行的 esbuild。
 allowBuilds:
-  esbuild: set this to true or false
+  esbuild: true

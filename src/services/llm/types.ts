@@ -58,10 +58,17 @@ export type ChatChunk =
 /**
  * 用量统计；不同厂商给的字段不一定齐。
  *
- * 缓存相关字段只有 DeepSeek 给得全，用来验证前缀缓存有没有生效：
- * 命中率高说明 [System] + [历史] 这段前缀确实逐字节稳定。
+ * 缓存相关字段只有 DeepSeek 给得全，用来验证前缀缓存有没有生效。
+ *
+ * **字段语义要分清，混用会算出荒谬的命中率：**
+ * - inputTokens 是**输入总量**（命中 + 未命中），对应 prompt_tokens；
+ * - cachedInputTokens 是其中命中的部分（prompt_cache_hit_tokens）；
+ * - cacheMissInputTokens 是其中未命中的部分（prompt_cache_miss_tokens）。
+ *
+ * 所以「未命中」绝不能读 inputTokens ——那是总量。
  */
 export type ChatUsage = {
+  /** 输入总量（命中 + 未命中） */
   inputTokens?: number
   outputTokens?: number
   /** 命中缓存的输入 token（DeepSeek: prompt_cache_hit_tokens） */

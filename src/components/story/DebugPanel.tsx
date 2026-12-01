@@ -136,16 +136,17 @@ export const DebugPanel = ({ sessionId }: { sessionId: string }) => {
               tone={trace.gate === '已弹出判定面板' ? 'ok' : undefined}
             />
             <Field
-              label="缓存命中（本轮 / 累计）"
+              label="前缀覆盖率 / 本轮命中率"
               value={
                 trace.cache
-                  ? `${pct(trace.cache.rate)} / ${pct(trace.cache.cumulative)}（hit ${trace.cache.hit} · miss ${trace.cache.miss}）`
+                  ? `${pct(trace.cache.coverage)} / ${pct(trace.cache.rate)}` +
+                    `（hit ${trace.cache.hit} · miss ${trace.cache.miss}）`
                   : '未拿到 usage'
               }
               tone={
-                trace.cache?.cumulative === null || trace.cache?.cumulative === undefined
+                trace.cache?.coverage === null || trace.cache?.coverage === undefined
                   ? undefined
-                  : trace.cache.cumulative >= 0.8
+                  : trace.cache.coverage >= 0.8
                     ? 'ok'
                     : 'bad'
               }

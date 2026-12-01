@@ -18,6 +18,7 @@ import {
   HEALTHY_RATE,
   isHealthy,
   mergeUsage,
+  prefixCoverage,
   readUsageSample,
 } from '../../src/services/chat/cacheStats.js'
 import { buildDynamicBlocks, buildSystemPrompt } from '../../src/services/story/prompt.js'
@@ -388,13 +389,51 @@ export const runCacheLayoutVerify = async (): Promise<CheckResult[]> => {
   check('命中率：输入为 0 时返回 null', cacheHitRate({ hit: 0, miss: 0 }) === null)
   check('命中率：半命中算 0.5', cacheHitRate({ hit: 50, miss: 50 }) === 0.5)
 
+  // ---------- 前缀覆盖率：判断「前缀稳不稳」的直接指标 ----------
+  //
+  // 命中率会被本轮新增的回复稀释（长回复时天然偏低），
+  // 覆盖率不受影响：它只问「上一轮的输入有没有被完整命中」。
+  check('覆盖率：第一轮没有上一轮，返回 null', prefixCoverage(null, { hit: 100, miss: 50 }) === null)
+  check('覆盖率：上一轮为 0 时返回 null', prefixCoverage(0, { hit: 100, miss: 50 }) === null)
+  check('覆盖率：完全覆盖为 1', prefixCoverage(1000, { hit: 1000, miss: 50 }) === 1)
+  check('覆盖率：块对齐超出时封顶为 1', prefixCoverage(1000, { hit: 1024, miss: 50 }) === 1)
+  check(
+    '覆盖率：命中一半时为 0.5',
+    prefixCoverage(1000, { hit: 500, miss: 500 }) === 0.5
+  )
+  check(
+    '覆盖率：前缀断了会明显掉下来',
+    prefixCoverage(1000, { hit: 200, miss: 800 }) === 0.2
+  )
+
+  // 覆盖率与命中率的区别：同一个 hit，命中率被新增内容稀释，覆盖率不会
+  const sameHit = { hit: 1000, miss: 300 }
+  check('对比：命中率会因新增内容降到 77%', Math.abs((cacheHitRate(sameHit) ?? 0) - 0.769) < 0.01)
+  check('对比：覆盖率仍是 100%', prefixCoverage(1000, sameHit) === 1)
+  check(
+    '对比：覆盖率达标而命中率不达标是正常现象',
+    isHealthy({ ...emptyCacheStats(), rounds: 2, coverage: 1, rate: 0.77 }),
+    '判健康要看覆盖率，不是命中率'
+  )
+
   // 日志里要能看出关键信息
   const log = formatCacheLog(afterSecond, { hit: 1800, miss: 200 })
   check('日志：含轮次', log.includes('第 2 轮'))
   check('日志：含命中与未命中', log.includes('hit=1800') && log.includes('miss=200'))
-  check('日志：含累计命中率', log.includes('90.0%'))
+  check('日志：含覆盖率与命中率两项', log.includes('覆盖率') && log.includes('命中率'))
   check('日志：首轮有说明', formatCacheLog(afterFirst, { hit: 0, miss: 2000 }).includes('首轮'))
-  check('日志：不健康时给提示', formatCacheLog(unhealthy, { hit: 100, miss: 900 }).includes('健康'))
+  // 前缀没稳住时（覆盖率低）必须给提示
+  const brokenStats = mergeUsage(
+    emptyCacheStats(),
+    { hit: 200, miss: 800 },
+    1000
+  )
+  const brokenAgain = mergeUsage(brokenStats, { hit: 200, miss: 800 }, 1000)
+  check(
+    '日志：覆盖率低时给提示',
+    formatCacheLog(brokenAgain, { hit: 200, miss: 800 }).includes('覆盖率偏低'),
+    formatCacheLog(brokenAgain, { hit: 200, miss: 800 })
+  )
 
   // usage 字段的两种口径都能读
   check(
@@ -402,8 +441,26 @@ export const runCacheLayoutVerify = async (): Promise<CheckResult[]> => {
     readUsageSample({ input_tokens: 100, cache_read_input_tokens: 900 }).hit === 900
   )
   check(
+    '用量：Anthropic 口径的 miss 是 input_tokens',
+    readUsageSample({ input_tokens: 100, cache_read_input_tokens: 900 }).miss === 100
+  )
+  check(
     '用量：provider 口径',
     readUsageSample({ cachedInputTokens: 900, cacheMissInputTokens: 100 }).miss === 100
+  )
+  // 关键回归：provider 层的 inputTokens 是**总量**，绝不能当未命中。
+  // 实机踩过这个坑：把总量当 miss 会让命中率凭空腰斩（88% 显示成 47%）。
+  check(
+    '用量：provider 的 inputTokens 不会被当成 miss',
+    readUsageSample({ inputTokens: 1000, cachedInputTokens: 900, cacheMissInputTokens: 100 })
+      .miss === 100,
+    '总量当成未命中会让 hit 重复计一遍'
+  )
+  // 总量与命中都给、但没给 miss 时，readUsageSample 不猜，避免算错
+  check(
+    '用量：只有总量与命中时 miss 取不到就不瞎猜',
+    readUsageSample({ inputTokens: 1000, cachedInputTokens: 900 }).miss === 0,
+    '这种组合应该由 stream-adapter 换算，而不是在这里猜'
   )
 
   // ---------- 13. 动态段与静态段的分界 ----------

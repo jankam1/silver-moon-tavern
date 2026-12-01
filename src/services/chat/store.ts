@@ -1076,26 +1076,36 @@ export const getCacheStats = (sessionId: string): CacheStats =>
  * 记下本轮用量并打一行日志。
  *
  * 只在开发模式打日志：生产环境不该往控制台吐每轮的 token 明细。
- * 命中率低于 HEALTHY_RATE 时会多打一句提示——那说明前缀没稳住，
+ * 前缀覆盖率偏低时会多打一句提示——那说明前缀没稳住，
  * 该去比对连续两轮请求体里 messages 的前半段了。
  *
- * 返回本轮统计，调用方可以顺手喂给调试面板。
+ * 总输入直接由 hit + miss 得到：会话层的 input_tokens 已经是「未命中」，
+ * 不能再叠加 provider 层的 inputTokens（那是总输入），否则命中部分算两遍。
+ *
+ * 返回本轮摘要，调用方顺手喂给调试面板。
  */
 const noteCacheUsage = (
   sessionId: string,
   usage: AssistantMessage['usage']
-): { hit: number; miss: number; rate: number | null; cumulative: number | null } | null => {
+): {
+  hit: number
+  miss: number
+  rate: number | null
+  cumulative: number | null
+  coverage: number | null
+} | null => {
   if (!usage) {
     return null
   }
   const sample = readUsageSample(usage)
-  const stats = mergeUsage(getCacheStats(sessionId), sample)
+  const stats = mergeUsage(getCacheStats(sessionId), sample, sample.hit + sample.miss)
   cacheStatsOf.set(sessionId, stats)
   const summary = {
     hit: sample.hit,
     miss: sample.miss,
     rate: cacheHitRate(sample),
     cumulative: stats.rate,
+    coverage: stats.coverage,
   }
   if (process.env.NODE_ENV !== 'production') {
     // eslint-disable-next-line no-console

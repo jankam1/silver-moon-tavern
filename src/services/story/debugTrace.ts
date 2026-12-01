@@ -35,8 +35,15 @@ export type TurnTrace = {
   sessionId: string
   at: number
   request: TraceRequest | null
-  /** 本轮缓存用量与累计命中率；没拿到 usage 时为 null */
-  cache: { hit: number; miss: number; rate: number | null; cumulative: number | null } | null
+  /** 本轮缓存用量、前缀覆盖率与累计命中率；没拿到 usage 时为 null */
+  cache: {
+    hit: number
+    miss: number
+    rate: number | null
+    cumulative: number | null
+    /** 本轮 hit 覆盖了上一轮输入的比例；第一轮为 null */
+    coverage: number | null
+  } | null
   /** 流里收到的全部正文增量，未经任何截断（abort 之后的部分收不到） */
   rawText: string
   /** 流里收到的思考增量 */
@@ -81,8 +88,14 @@ export type TraceHandle = {
     providerModel: string
     messages: TraceMessage[]
   }) => void
-  /** 记录缓存用量；命中率低说明前缀没稳住 */
-  cache: (input: { hit: number; miss: number; rate: number | null; cumulative: number | null }) => void
+  /** 记录缓存用量；覆盖率低说明前缀没稳住 */
+  cache: (input: {
+    hit: number
+    miss: number
+    rate: number | null
+    cumulative: number | null
+    coverage: number | null
+  }) => void
   delta: (delta: { type: string; text?: string; thinking?: string }) => void
   marker: (state: { seen?: boolean; hit?: string | null }) => void
   abort: (source: 'check' | 'user') => void

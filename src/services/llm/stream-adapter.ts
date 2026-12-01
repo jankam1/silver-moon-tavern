@@ -13,16 +13,23 @@ import type { ChatChunk, ChatUsage } from './types.js'
 /**
  * provider 的用量映射到会话层的 MessageUsage。
  *
- * 会话层这套字段是 Anthropic 风格的，与 provider 的字段名不同：
- * 缓存命中对应 cache_read_input_tokens，未命中对应 input_tokens。
- * 只做字段搬运，缺失的保持 0——上层日志据此算命中率。
+ * 会话层这套字段是 Anthropic 风格的：
+ * - cache_read_input_tokens = 命中缓存的输入；
+ * - input_tokens = **未命中**的输入（不是总量！）。
+ *
+ * 所以未命中要取 cacheMissInputTokens；只有它缺失时才用
+ * 「总量 - 命中」推。直接拿 inputTokens（总量）当未命中，
+ * 会把命中部分算两遍，命中率凭空掉一半——这个坑很隐蔽。
  */
 const toMessageUsage = (usage: ChatUsage | undefined): MessageUsage | undefined => {
   if (!usage) {
     return undefined
   }
   const hit = usage.cachedInputTokens ?? 0
-  const miss = usage.cacheMissInputTokens ?? usage.inputTokens ?? 0
+  const total = usage.inputTokens
+  const miss =
+    usage.cacheMissInputTokens ??
+    (total !== undefined ? Math.max(0, total - hit) : 0)
   return {
     input_tokens: miss,
     cache_creation_input_tokens: 0,
