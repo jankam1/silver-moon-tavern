@@ -65,9 +65,23 @@ export const ReplyArea = memo(function ReplyArea({
   hasResponse: boolean
 }) {
   useTranslate()
-  const [open, setOpen] = useState(true)
+  /**
+   * 思考面板默认折叠。
+   *
+   * 思考是过程，正文才是结果：默认展开时一串 reasoning 铺满屏幕，
+   * 回答完还得手动收起来。这里只留一行「已深度思考（用时 N 秒）」，
+   * 想看细节点标题再展开。
+   */
+  const [open, setOpen] = useState(false)
   const titleActive = streaming && !hasResponse
   useTicker(titleActive, 1000)
+  // 一次生成结束就强制收起：流式中玩家可能手动展开过，
+  // 结束后它不该继续占着屏幕（下次想看再点开）
+  useEffect(() => {
+    if (!streaming) {
+      setOpen(false)
+    }
+  }, [streaming])
   if (view.steps.length === 0 && !(message.thinking && streaming)) {
     return null
   }
