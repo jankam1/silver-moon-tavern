@@ -16,7 +16,7 @@ import {
   composeTurn,
   TAG,
 } from '../../src/services/story/requestLayout.js'
-import { buildSystemPrompt } from '../../src/services/story/prompt.js'
+import { buildCardPrompt } from '../../src/services/story/prompt.js'
 import type { StoryCard } from '../../src/services/story/types.js'
 import {
   searchWeb,
@@ -127,7 +127,7 @@ export const runSearchVerify = async (): Promise<CheckResult[]> => {
   check('拼装：结果为空数组时也不出现', !composeTurn(card, '我看看闸门', '', 'ENV', []).includes(TAG.searchResults))
 
   // ---------- 3. 搜索结果绝不进 System ----------
-  const system = buildSystemPrompt(card)
+  const system = buildCardPrompt(card)
   check('隔离：System 不含搜索块', !system.includes(TAG.searchResults))
   check('隔离：System 不含搜索结果内容', !system.includes('深中通道'))
 

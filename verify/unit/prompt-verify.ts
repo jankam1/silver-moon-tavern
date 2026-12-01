@@ -8,10 +8,16 @@
 import { createRulesModule, createStoryCard } from '../../src/services/story/defaults.js'
 import {
   buildDynamicBlocks,
+  buildCardPrompt,
   buildSystemPrompt,
   describeSections,
   promptLength,
 } from '../../src/services/story/prompt.js'
+import { DEFAULT_PROMPTS } from '../../src/services/prompts/defaultPrompts.js'
+import {
+  resolveInitialCustomPrompts,
+  resolveInitialPromptMode,
+} from '../../src/services/settings.js'
 import {
   createStoryReminder,
   describeWorldEntries,
@@ -100,7 +106,7 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
   const card = makeCard()
 
   // ---------- 系统提示内容 ----------
-  const system = buildSystemPrompt(card)
+  const system = buildCardPrompt(card)
   check('拼装：包含世界摘要', system.includes('三座城邦共用一个枯竭的水源'))
   check('拼装：包含核心冲突', system.includes('王室与教会争夺水源祭司的任命权'))
   check('拼装：包含禁忌', system.includes('不可在月蚀夜下水'))
@@ -137,7 +143,7 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
   check('动态：静态段不在动态块里', !dynamicIds.includes('world') && !dynamicIds.includes('protocol'))
 
   // System 稳定性的直接检验：只要没动卡片，同一张卡必须拼出同一串字节
-  check('静态：同一张卡重复拼装逐字节一致', buildSystemPrompt(card) === buildSystemPrompt({ ...card }))
+  check('静态：同一张卡重复拼装逐字节一致', buildCardPrompt(card) === buildCardPrompt({ ...card }))
 
   // ---------- 段落按顺序 ----------
   const order = ['【身份与总则】', '【世界边界】', '【判定规则】', '【角色与关系】']
@@ -152,8 +158,8 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
       sections: card.prompt.sections.map((s) => (s.id === 'world' ? { ...s, enabled: false } : s)),
     },
   }
-  check('开关：关掉世界段后摘要消失', !buildSystemPrompt(withoutWorld).includes('三座城邦共用一个枯竭的水源'))
-  check('开关：关掉世界段不影响角色段', buildSystemPrompt(withoutWorld).includes('沈砚'))
+  check('开关：关掉世界段后摘要消失', !buildCardPrompt(withoutWorld).includes('三座城邦共用一个枯竭的水源'))
+  check('开关：关掉世界段不影响角色段', buildCardPrompt(withoutWorld).includes('沈砚'))
 
   // ---------- 覆写 ----------
   const overridden = {
@@ -165,8 +171,8 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
       ),
     },
   }
-  check('覆写：override 优先于生成内容', buildSystemPrompt(overridden).includes('这是一个只属于我的世界。'))
-  check('覆写：原文被替换掉', !buildSystemPrompt(overridden).includes('三座城邦共用一个枯竭的水源'))
+  check('覆写：override 优先于生成内容', buildCardPrompt(overridden).includes('这是一个只属于我的世界。'))
+  check('覆写：原文被替换掉', !buildCardPrompt(overridden).includes('三座城邦共用一个枯竭的水源'))
 
   // ---------- 编辑面板用到的逐段摘要 ----------
   const plainSections = describeSections(card)
@@ -192,26 +198,26 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
       ),
     },
   }
-  check('覆写：清空后恢复自动生成', buildSystemPrompt(cleared).includes('三座城邦共用一个枯竭的水源'))
+  check('覆写：清空后恢复自动生成', buildCardPrompt(cleared).includes('三座城邦共用一个枯竭的水源'))
   check('覆写：清空后不再有覆写标记', describeSections(cleared).find((s) => s.id === 'world')?.overridden === false)
 
   // 关掉一段时，摘要里的字数仍按内容算（开关只影响拼装）
   const disabledSections = describeSections(withoutWorld)
   check('摘要：关掉的段仍报字数', (disabledSections.find((s) => s.id === 'world')?.length ?? 0) > 0)
-  check('摘要：关掉的段不参与拼装', !buildSystemPrompt(withoutWorld).includes('三座城邦共用一个枯竭的水源'))
+  check('摘要：关掉的段不参与拼装', !buildCardPrompt(withoutWorld).includes('三座城邦共用一个枯竭的水源'))
 
   // ---------- 禁止事项 ----------
   const forbidden = { ...card, prompt: { ...card.prompt, forbidden: '不要出现现代科技。' } }
-  check('禁止事项：追加在末尾', buildSystemPrompt(forbidden).trimEnd().endsWith('不要出现现代科技。'))
+  check('禁止事项：追加在末尾', buildCardPrompt(forbidden).trimEnd().endsWith('不要出现现代科技。'))
 
   // ---------- 预算 ----------
-  check('预算：能算出字数', promptLength(card) > 0 && promptLength(card) === buildSystemPrompt(card).length)
+  check('预算：能算出字数', promptLength(card) > 0 && promptLength(card) === buildCardPrompt(card).length)
   const sections = describeSections(card)
   check('预算：逐段长度可列', sections.length === 8 && sections.every((s) => typeof s.length === 'number'))
 
   // ---------- 空卡 ----------
   const empty = createStoryCard('空卡')
-  const emptySystem = buildSystemPrompt(empty)
+  const emptySystem = buildCardPrompt(empty)
   check('空卡：不崩且有身份段', emptySystem.includes('【身份与总则】'))
   // 世界段只由空字段组成时不应产出空标题
   check('空卡：没有空的世界段标题', !emptySystem.includes('【世界边界】\n\n'))
@@ -239,7 +245,7 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
       player: { ...card.cast.player, pronoun: '她' },
     },
   }
-  const systemWithPronoun = buildSystemPrompt(withPronoun)
+  const systemWithPronoun = buildCardPrompt(withPronoun)
   check('pronoun：填了就进 system', systemWithPronoun.includes('代称=她'), systemWithPronoun.slice(0, 200))
 
   const withoutPronoun: StoryCard = {
@@ -249,7 +255,7 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
       player: { ...card.cast.player, pronoun: '' },
     },
   }
-  check('pronoun：没填就不进 system', !buildSystemPrompt(withoutPronoun).includes('代称='))
+  check('pronoun：没填就不进 system', !buildCardPrompt(withoutPronoun).includes('代称='))
 
   const blankPronoun: StoryCard = {
     ...card,
@@ -258,7 +264,7 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
       player: { ...card.cast.player, pronoun: '   ' },
     },
   }
-  check('pronoun：只有空格也不进', !buildSystemPrompt(blankPronoun).includes('代称='))
+  check('pronoun：只有空格也不进', !buildCardPrompt(blankPronoun).includes('代称='))
 
   // NPC 也生效
   const npcPronoun: StoryCard = {
@@ -268,11 +274,11 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
       npcs: card.cast.npcs.map((npc) => ({ ...npc, pronoun: '他' })),
     },
   }
-  check('pronoun：NPC 也能带代称', buildSystemPrompt(npcPronoun).includes('代称=他'))
+  check('pronoun：NPC 也能带代称', buildCardPrompt(npcPronoun).includes('代称=他'))
 
   // ---------- 判定清单 ----------
   const d20Card: StoryCard = { ...card, rules: createRulesModule('d20') }
-  const d20System = buildSystemPrompt(d20Card)
+  const d20System = buildCardPrompt(d20Card)
   check('判定清单：有骰规则集包含「什么时候必须判定」', d20System.includes('什么时候必须判定'))
   check('判定清单：列出技能类情形', d20System.includes('涉及技能或专业能力'))
   check('判定清单：列出不必判定的情形', d20System.includes('不必判定'))
@@ -280,7 +286,7 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
   check('判定清单：协议里有「按结果写」要求', d20System.includes('按结果写下一步'))
 
   const freeCard: StoryCard = { ...card, rules: createRulesModule('free') }
-  check('判定清单：自由叙事不含该清单', !buildSystemPrompt(freeCard).includes('什么时候必须判定'))
+  check('判定清单：自由叙事不含该清单', !buildCardPrompt(freeCard).includes('什么时候必须判定'))
 
   // ---------- 时钟推进规则 ----------
   const withClock: StoryCard = {
@@ -290,10 +296,10 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
       clocks: [{ id: 'c1', name: '刺客逼近', filled: 0, total: 4, advanceOn: '', onFull: 'x' }],
     },
   }
-  check('时钟规则：有时钟时写入推进规则', buildSystemPrompt(withClock).includes('什么时候推进时钟'))
+  check('时钟规则：有时钟时写入推进规则', buildCardPrompt(withClock).includes('什么时候推进时钟'))
 
   const noClock: StoryCard = { ...card, events: { ...card.events, clocks: [] } }
-  check('时钟规则：没时钟时不写', !buildSystemPrompt(noClock).includes('什么时候推进时钟'))
+  check('时钟规则：没时钟时不写', !buildCardPrompt(noClock).includes('什么时候推进时钟'))
 
   // ---------- 技能与装备 ----------
   const withGear: StoryCard = {
@@ -313,7 +319,7 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
       },
     },
   }
-  const gearSystem = buildSystemPrompt(withGear)
+  const gearSystem = buildCardPrompt(withGear)
   check('技能：名称进 system', gearSystem.includes('辨字迹'), gearSystem.slice(0, 300))
   check('技能：说明进 system', gearSystem.includes('认出见过的笔锋'))
   check('技能：正加值带符号', gearSystem.includes('辨字迹（+2）'), gearSystem)
@@ -322,7 +328,7 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
   check('装备：效果进 system', gearSystem.includes('开祭坛后的暗门'))
   check('装备：减益也进 system', gearSystem.includes('敏捷检定 -1'), '模型必须看得到减益')
   check('技能装备：挂在角色行下而不是混进属性', gearSystem.includes('· 技能：') && gearSystem.includes('· 装备与状态：'))
-  check('技能装备：空卡不产出空行', !buildSystemPrompt(createStoryCard('空')).includes('· 技能：'))
+  check('技能装备：空卡不产出空行', !buildCardPrompt(createStoryCard('空')).includes('· 技能：'))
 
   // 旧字段仍然渲染，避免老卡丢信息
   const legacy: StoryCard = {
@@ -332,7 +338,7 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
       player: { ...card.cast.player, skills: ['旧技能'], items: ['旧物品'] },
     },
   }
-  const legacySystem = buildSystemPrompt(legacy)
+  const legacySystem = buildCardPrompt(legacy)
   check('兼容：旧 skills 仍然渲染', legacySystem.includes('旧技能'))
   check('兼容：旧 items 仍然渲染', legacySystem.includes('旧物品'))
 
@@ -396,6 +402,80 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
     state: { ...card.state, live: { ...card.state.live, present: ['player'] } },
   }
   check('态度：不在场的 NPC 不注入', !createStoryReminder(absent, 'BASE', '').includes('【态度】'))
+
+  // ---------- 提示词模式与自定义正文 ----------
+  //
+  // System 的内容由「设置里的模式 + 用户保存的正文」决定，
+  // 卡片只在文字游戏模式下追加静态段。
+  const tavernText = '你是一款文字游戏的主持人。'
+  const chatText = '你是一个专业的 AI 创作与聊天助手。'
+  const custom = { tavern: tavernText, chat: chatText }
+
+  check(
+    '提示词：tavern 模式输出等于 custom.tavern',
+    buildSystemPrompt({ mode: 'tavern', custom }) === tavernText
+  )
+  check(
+    '提示词：chat 模式输出等于 custom.chat',
+    buildSystemPrompt({ mode: 'chat', custom }) === chatText
+  )
+  check(
+    '提示词：切换模式输出随之改变',
+    buildSystemPrompt({ mode: 'tavern', custom }) !== buildSystemPrompt({ mode: 'chat', custom })
+  )
+
+  const edited = { ...custom, chat: '你是一只只会喵的猫娘。' }
+  check(
+    '提示词：修改 custom 后输出实时更新',
+    buildSystemPrompt({ mode: 'chat', custom: edited }) === '你是一只只会喵的猫娘。'
+  )
+  check(
+    '提示词：只改一种模式不影响另一种',
+    buildSystemPrompt({ mode: 'tavern', custom: edited }) === tavernText
+  )
+
+  const tavernWithCard = buildSystemPrompt({ mode: 'tavern', custom, card })
+  check(
+    '提示词：tavern + 卡片 = 自定义正文 + 卡片静态段',
+    tavernWithCard.startsWith(tavernText) && tavernWithCard.includes('三座城邦共用一个枯竭的水源')
+  )
+  const chatWithCard = buildSystemPrompt({ mode: 'chat', custom, card })
+  check(
+    '提示词：chat 模式即使绑了卡片也不拼卡片段',
+    chatWithCard === chatText && !chatWithCard.includes('三座城邦共用一个枯竭的水源')
+  )
+  check(
+    '提示词：同一份配置重复调用逐字节一致',
+    buildSystemPrompt({ mode: 'tavern', custom, card }) === tavernWithCard
+  )
+  check(
+    '提示词：custom 缺字段时回落内置模板',
+    buildSystemPrompt({ mode: 'chat' }) === DEFAULT_PROMPTS.chat.trim()
+  )
+  check(
+    '提示词：内置模板都非空',
+    DEFAULT_PROMPTS.tavern.length > 0 && DEFAULT_PROMPTS.chat.length > 0
+  )
+
+  // ---------- 老用户迁移 ----------
+  check('迁移：没有记录时默认 tavern（升级前跑的就是跑团）', resolveInitialPromptMode(null) === 'tavern')
+  check('迁移：记录 chat 时用 chat', resolveInitialPromptMode('chat') === 'chat')
+  check('迁移：认不出的值回落 tavern', resolveInitialPromptMode('whatever') === 'tavern')
+
+  const migrated = resolveInitialCustomPrompts(null)
+  check(
+    '迁移：没有记录时填入内置模板',
+    migrated.tavern === DEFAULT_PROMPTS.tavern && migrated.chat === DEFAULT_PROMPTS.chat
+  )
+
+  const partial = resolveInitialCustomPrompts(JSON.stringify({ chat: '只改了聊天' }))
+  check(
+    '迁移：只存了 chat 时 tavern 仍回落默认',
+    partial.chat === '只改了聊天' && partial.tavern === DEFAULT_PROMPTS.tavern
+  )
+
+  const emptied = resolveInitialCustomPrompts(JSON.stringify({ chat: '' }))
+  check('迁移：用户清空的空串要保留，不等同于没存过', emptied.chat === '')
 
   return results
 }

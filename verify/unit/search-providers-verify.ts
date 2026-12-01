@@ -25,7 +25,7 @@ import {
 } from '../../src/services/search/providers.js'
 import { buildRequestMessages, TAG } from '../../src/services/story/requestLayout.js'
 import { planRequest, BUILTIN_SEARCH_MODEL } from '../../src/services/chat/requestPlan.js'
-import { buildSystemPrompt } from '../../src/services/story/prompt.js'
+import { buildCardPrompt } from '../../src/services/story/prompt.js'
 import { createStoryCard, createRulesModule, PLAYER_ID } from '../../src/services/story/defaults.js'
 import type { StoryCard } from '../../src/services/story/types.js'
 import type { AssistantMessage, Message, UserMessage } from '../../src/services/chat/types.js'
@@ -211,7 +211,7 @@ export const runSearchProvidersVerify = async (): Promise<CheckResult[]> => {
   )
 
   // ---------- 9. System 在任何模式下都不含搜索块 ----------
-  const system = buildSystemPrompt(card)
+  const system = buildCardPrompt(card)
   for (const mode of ALL_MODES) {
     check(`System 隔离（${mode}）：不含 search_results`, !system.includes(TAG.searchResults))
   }
@@ -288,7 +288,7 @@ export const runSearchProvidersVerify = async (): Promise<CheckResult[]> => {
   )
 
   // System 在所有模式下都稳定
-  check('缓存：四种模式的 System 完全相同', ALL_MODES.every(() => buildSystemPrompt(card) === system))
+  check('缓存：四种模式的 System 完全相同', ALL_MODES.every(() => buildCardPrompt(card) === system))
 
   // ---------- 11. 适配器仍保留原有行为 ----------
   //

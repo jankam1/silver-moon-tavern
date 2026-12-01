@@ -21,7 +21,7 @@ import {
   prefixCoverage,
   readUsageSample,
 } from '../../src/services/chat/cacheStats.js'
-import { buildDynamicBlocks, buildSystemPrompt } from '../../src/services/story/prompt.js'
+import { buildDynamicBlocks, buildCardPrompt } from '../../src/services/story/prompt.js'
 import {
   buildRequestMessages,
   composeTurn,
@@ -145,7 +145,7 @@ export const runCacheLayoutVerify = async (): Promise<CheckResult[]> => {
   const card = makeCard()
 
   // ---------- 1. System 必须是纯静态 ----------
-  const system = buildSystemPrompt(card)
+  const system = buildCardPrompt(card)
   check('静态：System 非空', system.length > 0)
   check('静态：含身份总则', system.includes('【身份与总则】'))
   check('静态：含世界边界', system.includes('【世界边界】'))
@@ -174,14 +174,14 @@ export const runCacheLayoutVerify = async (): Promise<CheckResult[]> => {
       ),
     },
   }
-  check('静态：auto 段覆写进 System', buildSystemPrompt(withOverride).includes('我自己的世界设定。'))
+  check('静态：auto 段覆写进 System', buildCardPrompt(withOverride).includes('我自己的世界设定。'))
   check(
     '静态：覆写后该段的自动内容被替换',
-    !buildSystemPrompt(withOverride).includes('三座城邦共用一个枯竭的水源')
+    !buildCardPrompt(withOverride).includes('三座城邦共用一个枯竭的水源')
   )
   check(
     '静态：禁止事项进 System',
-    buildSystemPrompt({ ...card, prompt: { ...card.prompt, forbidden: '不要写现代科技。' } }).includes(
+    buildCardPrompt({ ...card, prompt: { ...card.prompt, forbidden: '不要写现代科技。' } }).includes(
       '不要写现代科技。'
     )
   )
@@ -226,7 +226,7 @@ export const runCacheLayoutVerify = async (): Promise<CheckResult[]> => {
   )
   check(
     '前缀：System 逐字节一致',
-    buildSystemPrompt(card) === buildSystemPrompt({ ...card })
+    buildCardPrompt(card) === buildCardPrompt({ ...card })
   )
 
   // ---------- 4. 动态内容只出现在最后一条 ----------
@@ -349,11 +349,11 @@ export const runCacheLayoutVerify = async (): Promise<CheckResult[]> => {
   const trimmedRound = runRound(history, card, '新的行动', '新的叙事')
   check(
     '压缩：截断历史后 System 依然不变',
-    buildSystemPrompt(card) === buildSystemPrompt(card)
+    buildCardPrompt(card) === buildCardPrompt(card)
   )
   check(
     '压缩：截断只影响历史条数，不影响 System 长度',
-    typeof buildSystemPrompt(card) === 'string' && trimmedRound.messages.length > 0
+    typeof buildCardPrompt(card) === 'string' && trimmedRound.messages.length > 0
   )
 
   // ---------- 12. 缓存命中率计算 ----------
@@ -495,7 +495,7 @@ export const runCacheLayoutVerify = async (): Promise<CheckResult[]> => {
 
   check(
     '变化：状态变了之后 System 逐字节不变',
-    buildSystemPrompt(evolved) === buildSystemPrompt(card),
+    buildCardPrompt(evolved) === buildCardPrompt(card),
     '这一条不成立就等于整个重构白做'
   )
 
@@ -538,8 +538,8 @@ export const runCacheLayoutVerify = async (): Promise<CheckResult[]> => {
   }
   check(
     '反证：动态段改回 auto 后 System 会随状态变化',
-    buildSystemPrompt({ ...evolved, prompt: legacyCard.prompt }) !==
-      buildSystemPrompt({ ...card, prompt: legacyCard.prompt }),
+    buildCardPrompt({ ...evolved, prompt: legacyCard.prompt }) !==
+      buildCardPrompt({ ...card, prompt: legacyCard.prompt }),
     '这条通过说明前面的断言确实在起作用，不是恰好相等'
   )
 

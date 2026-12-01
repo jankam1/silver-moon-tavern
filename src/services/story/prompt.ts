@@ -1,3 +1,4 @@
+import { DEFAULT_PROMPTS, type PromptMode } from '../prompts/defaultPrompts.js'
 import { CLOCK_ADVANCE_RULE, WHEN_TO_CHECK } from './defaults.js'
 import type { Character, PromptSection, StoryCard } from './types.js'
 
@@ -7,7 +8,7 @@ import type { Character, PromptSection, StoryCard } from './types.js'
  * 分两层，分界线是「这段内容会不会在正常游玩中变」：
  *
  * 1. 静态层 → buildSystemPrompt，拼成请求的 system 字段。
- *    身份总则、世界边界、判定规则、角色卡、叙事风格、输出协议。
+ *    用户保存的模板（按模式取）+ 故事卡的静态段。
  *    这一层必须逐字节稳定：DeepSeek 的前缀缓存按精确字节匹配，
  *    System 里混进一个每轮都变的数字，后面整段历史就全部要重新计费。
  *
@@ -463,8 +464,11 @@ const isStaticSection = (section: PromptSection): boolean => section.mode !== 'd
  * （唯一会变的是用户自己在设定库里改了卡片——那是主动行为，缓存失效也合理。）
  *
  * 超过 budget 时只做提醒，不截断——截断比超预算更伤质量。
+ *
+ * 注意：这是「卡片那部分」。真正发给模型的 System 由 buildSystemPrompt
+ * 把用户自定义的模板和它拼起来，见下面的重叠说明。
  */
-export const buildSystemPrompt = (card: StoryCard): string => {
+export const buildCardPrompt = (card: StoryCard): string => {
   const parts: string[] = []
   for (const section of card.prompt.sections) {
     if (!isStaticSection(section)) {
@@ -479,6 +483,39 @@ export const buildSystemPrompt = (card: StoryCard): string => {
     parts.push(`【禁止事项】\n${card.prompt.forbidden.trim()}`)
   }
   return parts.join('\n\n')
+}
+
+/**
+ * 最终注入请求 system 字段的文本。
+ *
+ * 组成：
+ * - **基础**：用户在设置里保存的模板（按当前模式取 tavern / chat）；
+ * - **附加**：仅「文字游戏模式 + 绑定了故事卡」时，再接上卡片的静态段。
+ *
+ * 为什么卡片段可以在 System 里：它是用户自己写的设定，同一会话内逐字节
+ * 稳定；不接的话，跑团模式只剩一段空泛的总则，世界/规则/角色全都丢了。
+ * 而 memory / worldbook / 时间这些**每轮都可能变**的内容一律不进这里，
+ * 它们走本轮 user 消息的后缀（见 buildDynamicParts）。
+ *
+ * 换句话说：这个函数的输入只来自「设置」和「卡片」，绝不来自请求时刻。
+ * 同一份配置在一轮对话里被调用几次，得到的都是同一串字节——前缀缓存才命中。
+ */
+export const buildSystemPrompt = ({
+  card,
+  mode,
+  custom,
+}: {
+  card?: StoryCard
+  mode: PromptMode
+  /** 用户保存的两种模板；缺字段时回落到内置默认 */
+  custom?: Partial<Record<PromptMode, string>>
+}): string => {
+  const base = (custom?.[mode] ?? DEFAULT_PROMPTS[mode]).trim()
+  if (mode !== 'tavern' || !card) {
+    return base
+  }
+  const cardPart = buildCardPrompt(card)
+  return [base, cardPart].filter(Boolean).join('\n\n')
 }
 
 /**
@@ -499,7 +536,7 @@ export const buildDynamicBlocks = (
   })
 
 /** 估算静态 System 的字数（按字符计），供编辑器显示预算。 */
-export const promptLength = (card: StoryCard): number => buildSystemPrompt(card).length
+export const promptLength = (card: StoryCard): number => buildCardPrompt(card).length
 
 /** 供编辑面板使用的单段摘要：原始值、生成值、生效长度都摆出来，界面不用自己再算一遍。 */
 export type PromptSectionSummary = {

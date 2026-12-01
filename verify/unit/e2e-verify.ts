@@ -9,7 +9,7 @@ import { openChatDB } from '../../src/services/chat/db.js'
 import { saveSession, loadSession } from '../../src/services/chat/db.js'
 import type { Session } from '../../src/services/chat/types.js'
 import { createRulesModule, createStoryCard } from '../../src/services/story/defaults.js'
-import { buildSystemPrompt } from '../../src/services/story/prompt.js'
+import { buildCardPrompt } from '../../src/services/story/prompt.js'
 import { createStoryReminder } from '../../src/services/story/reminder.js'
 import { bindSession } from '../../src/services/story/binding.js'
 import { loadStoryCardIntoCache, getCachedStoryCard, invalidateStoryCard } from '../../src/services/story/cache.js'
@@ -160,7 +160,7 @@ export const runE2eVerify = async (): Promise<CheckResult[]> => {
   check('预热：缓存内容与库里一致', warmed?.world.summary === card.world.summary)
 
   const warmCard = getCachedStoryCard(card.id)
-  const warmSystem = warmCard ? buildSystemPrompt(warmCard) : ''
+  const warmSystem = warmCard ? buildCardPrompt(warmCard) : ''
   check('预热：缓存可直接拼出 system', warmSystem.includes('三座城邦共用一个枯竭的水源'))
 
   // 预热后真的发一次请求，确认 system 带上了卡片内容
@@ -196,7 +196,7 @@ export const runE2eVerify = async (): Promise<CheckResult[]> => {
   // ---------- 模拟一次真实请求 ----------
   const provider = createDefaultProvider('sk-e2e-test')
   const cachedForPrompt = getCachedStoryCard(card.id)
-  const system = cachedForPrompt ? buildSystemPrompt(cachedForPrompt) : ''
+  const system = cachedForPrompt ? buildCardPrompt(cachedForPrompt) : ''
   const reminder = createStoryReminder(card, '2026/11/30,星期日,北京,Web,中文')
 
   const captured = await captureOnce(async () => {

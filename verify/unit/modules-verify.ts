@@ -1,6 +1,6 @@
 // 迁自 src/services/story/modules-verify.ts（原本在 src 下，为保持源码目录干净移到这里）
 import { BUILTIN_MODULES, buildBuiltinModule, BUILTIN_MARK } from '../../src/services/story/modules.js'
-import { buildSystemPrompt } from '../../src/services/story/prompt.js'
+import { buildCardPrompt } from '../../src/services/story/prompt.js'
 import { createStoryReminder, pickWorldEntries } from '../../src/services/story/reminder.js'
 import { parseMarks, applyAttitudeChanges } from '../../src/services/story/state-parse.js'
 
@@ -99,7 +99,7 @@ export const runModulesVerify = async (): Promise<CheckResult[]> => {
     )
 
     // ---------- 渲染 ----------
-    const system = buildSystemPrompt(card)
+    const system = buildCardPrompt(card)
     check(`${tag}：system 里有人物段`, system.includes('【角色与关系】'))
     check(`${tag}：system 里有技能`, system.includes('· 技能：'))
     check(`${tag}：system 里有装备`, system.includes('· 装备与状态：'))

@@ -4,10 +4,12 @@ import type { ChatModel } from './api/types.js'
 import { createDefaultProvider, DEFAULT_PROVIDER_ID, normalizeProviders } from './llm/defaults.js'
 import type { LlmProvider } from './llm/types.js'
 import { normalizeLocation, type UserLocation } from './location.js'
+import { DEFAULT_PROMPTS, type PromptMode } from './prompts/defaultPrompts.js'
 import type { SearchKeys, SearchMode } from './search/providers.js'
 import { canSearch } from './search/uiState.js'
 
 export type { SearchKeys, SearchMode } from './search/providers.js'
+export type { PromptMode } from './prompts/defaultPrompts.js'
 
 /**
  * 默认模型。
@@ -83,6 +85,20 @@ type Settings = {
   readUrlEnabled: boolean
   /** 第三方搜索服务商的配置；与模型 Key 平级 */
   searchSettings: SearchSettings
+  /**
+   * 当前使用的提示词模式。
+   *
+   * 决定 System 读 customPrompts 的哪一段。
+   * 老用户没有这个字段时一律按 'tavern'——升级前跑的就是文字游戏。
+   */
+  activePromptMode: PromptMode
+  /**
+   * 两种模式的系统提示正文（用户可编辑）。
+   *
+   * 首次运行填入内置模板；之后只读这里。空串表示用户主动清空，
+   * 不回落默认——想恢复由界面上的「恢复默认」按钮承担。
+   */
+  customPrompts: Record<PromptMode, string>
   siderCollapsed: boolean
   /** 输入框上方的状态条是否显示；默认开——玩家不知道有这个开关就不会去开 */
   statusBarVisible: boolean
@@ -101,6 +117,8 @@ const KEYS = {
   search: 'chat-demo:search',
   readUrlEnabled: 'chat-demo:read-url',
   searchSettings: 'chat-demo:search-settings',
+  promptMode: 'chat-demo:prompt-mode',
+  customPrompts: 'chat-demo:custom-prompts',
   siderCollapsed: 'chat-demo:sider-collapsed',
   statusBarVisible: 'chat-demo:status-bar',
 } as const
@@ -271,6 +289,43 @@ const initialSearchSettings = (): SearchSettings => {
   }
 }
 
+/**
+ * 读提示词模式。
+ *
+ * 迁移规则只有一条：**没有这个字段时按 tavern**。
+ * 升级前跑的就是文字游戏，老用户不该因为一次升级被换到聊天模式——
+ * 那会让他们的故事卡突然不生效，看起来像功能坏了。
+ */
+export const resolveInitialPromptMode = (saved: string | null): PromptMode =>
+  saved === 'chat' ? 'chat' : 'tavern'
+
+/** 当前模式的选择。 */
+const initialPromptMode = (): PromptMode => resolveInitialPromptMode(read(KEYS.promptMode))
+
+/**
+ * 读两种模式的提示词正文。
+ *
+ * 逐字段兜底：某个字段缺失（老版本没有、手改坏了）就填内置模板，
+ * 而不是整块重置——用户可能只改过其中一种模式。
+ */
+export const resolveInitialCustomPrompts = (saved: string | null): Record<PromptMode, string> => {
+  let parsed: Partial<Record<PromptMode, unknown>> = {}
+  try {
+    const value: unknown = JSON.parse(saved ?? 'null')
+    if (value && typeof value === 'object') {
+      parsed = value as typeof parsed
+    }
+  } catch {
+    parsed = {}
+  }
+  return {
+    tavern: typeof parsed.tavern === 'string' ? parsed.tavern : DEFAULT_PROMPTS.tavern,
+    chat: typeof parsed.chat === 'string' ? parsed.chat : DEFAULT_PROMPTS.chat,
+  }
+}
+
+const initialCustomPrompts = () => resolveInitialCustomPrompts(read(KEYS.customPrompts))
+
 /** 当前选中的 provider；列表为空时返回 undefined。 */
 export const getActiveProvider = (): LlmProvider | undefined => {
   const { providers, activeProviderId } = useSettings.getState()
@@ -294,6 +349,8 @@ export const useSettings = create<Settings>(() => ({
   search: read(KEYS.search) === 'true',
   readUrlEnabled: resolveReadUrlEnabled(read(KEYS.readUrlEnabled)),
   searchSettings: initialSearchSettings(),
+  activePromptMode: initialPromptMode(),
+  customPrompts: initialCustomPrompts(),
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
   // 没存过时默认显示；只有明确存过 'false' 才关
   statusBarVisible: read(KEYS.statusBarVisible) !== 'false',
@@ -446,6 +503,25 @@ export const setSearch = (search: boolean) => {
   write(KEYS.search, String(search))
   useSettings.setState({ search })
 }
+
+/** 切换提示词模式；两种模板分开保存，切回来还是原来那份。 */
+export const setPromptMode = (activePromptMode: PromptMode) => {
+  write(KEYS.promptMode, activePromptMode)
+  useSettings.setState({ activePromptMode })
+}
+
+/** 写入某个模式的提示词正文；空串表示用户主动清空，不回落默认。 */
+export const setCustomPrompt = (mode: PromptMode, text: string) => {
+  useSettings.setState((state) => {
+    const customPrompts = { ...state.customPrompts, [mode]: text }
+    write(KEYS.customPrompts, JSON.stringify(customPrompts))
+    return { customPrompts }
+  })
+}
+
+/** 恢复某个模式的内置模板。 */
+export const resetCustomPrompt = (mode: PromptMode) =>
+  setCustomPrompt(mode, DEFAULT_PROMPTS[mode])
 
 export const setSiderCollapsed = (siderCollapsed: boolean) => {
   write(KEYS.siderCollapsed, String(siderCollapsed))

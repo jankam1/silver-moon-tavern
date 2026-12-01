@@ -3,7 +3,7 @@ import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
 import {
-  buildSystemPrompt,
+  buildCardPrompt,
   describeSections,
   type PromptSectionSummary,
 } from '../../services/story/prompt.js'
@@ -169,7 +169,7 @@ export const PromptEditor = ({
   const [showAll, setShowAll] = useState(false)
   const sections = describeSections(card)
   const editing = sections.find((section) => section.id === editingId)
-  const total = buildSystemPrompt(card).length
+  const total = buildCardPrompt(card).length
   const over = total > card.prompt.budget
   const dynamicCount = sections.filter((section) => !section.static).length
 
@@ -259,7 +259,7 @@ export const PromptEditor = ({
             下面是静态段落按当前开关与覆写拼出来的系统提示——它会原样作为请求的 system 字段发出去。
             动态段不在这里，它们在每条玩家消息的末尾。
           </p>
-          <pre className={styles.promptPreview}>{buildSystemPrompt(card)}</pre>
+          <pre className={styles.promptPreview}>{buildCardPrompt(card)}</pre>
         </>
       ) : null}
 

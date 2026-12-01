@@ -370,6 +370,80 @@
   }
 }
 
+/* ---------- 提示词编辑器 ---------- */
+
+.promptCell {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.promptHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* 正文很长，给足高度并允许拉伸；滚动交给浏览器 */
+.promptEditor {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 168px;
+  max-height: 320px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background-color: var(--dsw-specific-input-major);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+  resize: vertical;
+  overflow: auto;
+  outline: none;
+  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out);
+
+  &:focus {
+    border-color: var(--dsw-alias-brand-primary);
+  }
+}
+
+.promptFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.promptHint {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.promptActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.promptStatus {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+.promptStatusSaved {
+  color: var(--dsw-static-green-500);
+  animation: search-key-saved-fade 2s var(--ds-ease-in-out) forwards;
+}
+
 .searchKeyLink {
   color: var(--dsw-alias-brand-text);
   text-decoration: none;

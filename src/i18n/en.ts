@@ -126,6 +126,15 @@ export const en = {
   settingsModelHint:
     'deepseek-v4-pro supports full deep thinking; deepseek-flash is the default fast model.',
   settingsModelLockedByBuiltin: 'Built-in search always uses deepseek-flash',
+  settingsPromptMode: 'Prompt mode',
+  settingsPromptEditorLabel: 'System prompt',
+  settingsPromptModeTavern: 'Text adventure',
+  settingsPromptModeChat: 'Chat & writing',
+  settingsPromptReset: 'Restore default',
+  settingsPromptSaving: 'Saving…',
+  settingsPromptSaved: 'Saved',
+  settingsPromptCacheHint:
+    'Changes take effect on the next turn; within a conversation the prompt stays stable to keep the cache hits.',
   settingsReadUrl: 'Read links',
   settingsOn: 'On',
   settingsOff: 'Off',
