@@ -354,6 +354,33 @@
   }
 }
 
+/* DeepSeek 内置模式的强制值：给一个明显的底，别让它混在说明文字里 */
+.searchForcedModel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background-color: var(--dsw-alias-button-ghost-active-fill);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.searchForcedLabel {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.searchForcedNote {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.mono {
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  color: var(--dsw-alias-brand-text);
+}
+
 .apiKey {
   display: flex;
   flex-direction: column;

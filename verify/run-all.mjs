@@ -139,6 +139,12 @@ const SUITES = [
     fn: 'runSearchProvidersVerify',
     desc: '多 Provider 与互斥',
   },
+  {
+    name: 'search-todos',
+    module: 'search-todos-verify',
+    fn: 'runSearchTodosVerify',
+    desc: '互斥守护 / 按钮 / 模型约束',
+  },
   { name: 'b2', module: 'b2-verify', fn: 'runB2Verify', desc: '触发器与存档' },
   { name: 'e2e', module: 'e2e-verify', fn: 'runE2eVerify', desc: '请求组装' },
   { name: 'llm', module: 'llm-verify', fn: 'runLlmVerify', desc: 'provider 抽象层' },

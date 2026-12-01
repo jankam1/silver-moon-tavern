@@ -119,6 +119,8 @@ export const en = {
   searchModeDeepseekDescription:
     'DeepSeek searches the web server-side. No separate key needed — your chat API key above is reused. Requests in this mode are forced to deepseek-flash with thinking disabled.',
   searchModeNoneDescription: 'No web search at all. The search button will not trigger retrieval.',
+  searchForcedModelLabel: 'Forced model in this mode',
+  searchForcedThinkingOff: 'with thinking disabled',
   searchNoKey: 'Add a search API key in Settings first',
   searchFailed: 'Search failed, fell back to a normal reply',
   searchSearching: 'Searching…',
@@ -156,6 +158,7 @@ export const en = {
   deactivatedSearchTooltip: 'Search the web when necessary',
   search: 'Search',
   searchSeeking: 'Search armed',
+  searchDisabledInNoneMode: 'Search is off — pick a search provider in Settings',
   uploadFile: 'Upload files',
   chatInputStopButtonTooltip: 'Stop',
   uploadMaxMBSize: 'File exceeds the size limit ({size} MB). Please adjust and try again.',

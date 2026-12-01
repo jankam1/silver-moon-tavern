@@ -114,6 +114,8 @@ export const zh = {
   searchModeDeepseekDescription:
     '由 DeepSeek 服务端直接联网检索，不需要另外填 Key（复用上面的对话 API Key）。选择此项后，本模式下的请求会强制使用 deepseek-flash 并关闭思考模式。',
   searchModeNoneDescription: '不进行任何联网搜索。搜索按钮点击后不会触发检索。',
+  searchForcedModelLabel: '本模式强制使用模型',
+  searchForcedThinkingOff: '并关闭思考模式',
   searchNoKey: '请先在设置中填入搜索 API Key',
   searchFailed: '搜索失败，已回退到普通对话',
   searchSearching: '正在搜索…',
@@ -148,6 +150,7 @@ export const zh = {
   deactivatedSearchTooltip: '按需搜索网页',
   search: '智能搜索',
   searchSeeking: '待搜索',
+  searchDisabledInNoneMode: '当前为无搜索模式，请在设置中选择搜索方式',
   uploadFile: '上传文件',
   chatInputStopButtonTooltip: '停止生成',
   uploadMaxMBSize: '单个文件大小超过限制（{size}MB），请调整后重试',

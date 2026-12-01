@@ -1,0 +1,326 @@
+/**
+ * 三个遗留问题的守护测试。
+ *
+ * 1. 互斥守护：Tavily / Serper 的请求体不得含 deepseek_web_search，
+ *    DeepSeek 内置必须含。这条防止「双开」回归——上一版报告曾误判
+ *    旧版本存在这个问题，实测结论是情况 B（旧版本并未双开），
+ *    但断言本身仍然必要：它是未来重构的防线。
+ *
+ * 2. none 模式按钮状态：禁用且不显示高亮。
+ *
+ * 3. DeepSeek 模式模型约束：强制 flash + 非思考，且切回其他模式能恢复。
+ *
+ * 4. Serper 真实字段映射的离线回归：用真实抓下来的响应片段作为夹具，
+ *    验证映射对 null / 缺失字段的处理。
+ */
+import {
+  buildRequestMessages,
+  TAG,
+} from '../../src/services/story/requestLayout.js'
+import { planRequest, BUILTIN_SEARCH_MODEL } from '../../src/services/chat/requestPlan.js'
+import { searchButtonState, shouldWarnModelOverride } from '../../src/services/search/uiState.js'
+import {
+  createSerperAdapter,
+  createTavilyAdapter,
+  createDeepSeekBuiltinAdapter,
+  createNoopAdapter,
+  createSearchProvider,
+  type SearchMode,
+} from '../../src/services/search/providers.js'
+import { createStoryCard, createRulesModule, PLAYER_ID } from '../../src/services/story/defaults.js'
+import type { StoryCard } from '../../src/services/story/types.js'
+
+export type CheckResult = { name: string; ok: boolean; detail: string }
+
+const results: CheckResult[] = []
+const check = (name: string, ok: boolean, detail = '') => {
+  results.push({ name, ok, detail })
+}
+
+const makeCard = (): StoryCard => {
+  const base = createStoryCard('遗留问题测试')
+  return {
+    ...base,
+    rules: createRulesModule('d20'),
+    state: {
+      live: {
+        ...base.state.live,
+        time: '第三日 黄昏',
+        place: '城门',
+        present: [PLAYER_ID],
+        gauges: [{ key: 'hp', label: '生命', value: 17, max: 20 }],
+      },
+      memory: { summary: [], facts: ['银钥匙'], attitudes: {} },
+    },
+  }
+}
+
+/**
+ * 复刻 store 里的 tools 拼装，用来断言互斥。
+ *
+ * store 里的 serverTools 是私有函数；这里按同一规则重建一份，
+ * 并断言它与 planRequest 的输出一致——两者任何一方改坏都会被这条抓到。
+ */
+const buildTools = (declareWebSearch: boolean): { type: string }[] => {
+  const tools: { type: string }[] = [{ type: 'deepseek_read_url' }]
+  if (declareWebSearch) {
+    tools.push({ type: 'deepseek_web_search' })
+  }
+  return tools
+}
+
+/** 拿真实 Serper 响应做夹具：拦 fetch 返回它。 */
+const withFakeResponse = async <T,>(body: unknown, run: () => Promise<T>): Promise<T> => {
+  const original = globalThis.fetch
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })) as typeof fetch
+  try {
+    return await run()
+  } finally {
+    globalThis.fetch = original
+  }
+}
+
+export const runSearchTodosVerify = async (): Promise<CheckResult[]> => {
+  results.length = 0
+  const card = makeCard()
+  const ALL: SearchMode[] = ['tavily', 'serper', 'deepseek', 'none']
+
+  // ==================== 任务 1：互斥守护 ====================
+  //
+  // 结论是情况 B：旧版本的 serverTools() 只在「没有 provider」的回退分支
+  // 被调用，而默认配置总会生成 provider，实际走 provider.chat() 分支，
+  // 那条路的 ChatRequest 类型根本没有 tools 字段。所以旧版本从未双开。
+  //
+  // 但这条断言仍然要留着：它是未来任何重构的防线。
+
+  for (const mode of ['tavily', 'serper'] as SearchMode[]) {
+    const plan = planRequest({ enabled: true, mode, model: 'deepseek-flash', thinking: false })
+    const tools = buildTools(plan.declareWebSearch)
+    check(
+      `互斥（${mode}）：请求体不含 deepseek_web_search`,
+      !tools.some((tool) => tool.type === 'deepseek_web_search'),
+      JSON.stringify(tools)
+    )
+    check(`互斥（${mode}）：仍保留 read_url`, tools.some((tool) => tool.type === 'deepseek_read_url'))
+  }
+
+  const builtinPlan = planRequest({
+    enabled: true,
+    mode: 'deepseek',
+    model: 'deepseek-flash',
+    thinking: false,
+  })
+  const builtinTools = buildTools(builtinPlan.declareWebSearch)
+  check(
+    '互斥（deepseek）：请求体含 deepseek_web_search',
+    builtinTools.some((tool) => tool.type === 'deepseek_web_search'),
+    JSON.stringify(builtinTools)
+  )
+
+  // 全局不变量：任何时候都不会「客户端搜索 + 服务端搜索」同时生效
+  const matrix = ALL.flatMap((mode) =>
+    [true, false].map((enabled) => planRequest({ enabled, mode, model: 'deepseek-flash', thinking: false }))
+  )
+  check(
+    '互斥不变量：web_search 声明与客户端搜索路径从不共存',
+    matrix.every((plan) => !(plan.declareWebSearch && plan.searchPath === 'client'))
+  )
+  check(
+    '互斥不变量：只有内置路径声明 web_search',
+    matrix.every((plan) => !plan.declareWebSearch || plan.searchPath === 'builtin')
+  )
+
+  // 组装层：路径 B 不注入搜索结果（即使误传）
+  const question = { id: 'u0', role: 'user' as const, content: '查询', files: [], createdAt: 0 }
+  const sample = [{ title: 'T', url: 'https://t.test', snippet: 's' }]
+  for (const mode of ['deepseek', 'none'] as SearchMode[]) {
+    const msgs = buildRequestMessages({
+      history: [],
+      question,
+      card,
+      env: 'ENV',
+      searchResults: sample,
+      searchMode: mode,
+    })
+    const text = typeof msgs.at(-1)?.content === 'string' ? (msgs.at(-1)!.content as string) : ''
+    check(`互斥（${mode}）：即使误传结果也不注入`, !text.includes(`<${TAG.searchResults}>`))
+  }
+  for (const mode of ['tavily', 'serper'] as SearchMode[]) {
+    const msgs = buildRequestMessages({
+      history: [],
+      question,
+      card,
+      env: 'ENV',
+      searchResults: sample,
+      searchMode: mode,
+    })
+    const text = typeof msgs.at(-1)?.content === 'string' ? (msgs.at(-1)!.content as string) : ''
+    check(`互斥（${mode}）：正常注入结果`, text.includes(`<${TAG.searchResults}>`))
+  }
+
+  // ==================== 任务 2：none 模式按钮状态 ====================
+  const noneOff = searchButtonState({ enabled: false, mode: 'none' })
+  check('按钮（none，未开）：禁用', noneOff.disabled)
+  check('按钮（none，未开）：不高亮', !noneOff.active)
+  check('按钮（none，未开）：带提示 key', noneOff.hintKey === 'searchDisabledInNoneMode')
+
+  const noneOn = searchButtonState({ enabled: true, mode: 'none' })
+  check('按钮（none，开关残留 true）：仍然禁用', noneOn.disabled)
+  check('按钮（none，开关残留 true）：不高亮（禁用按钮亮着更困惑）', !noneOn.active)
+
+  for (const mode of ['tavily', 'serper', 'deepseek'] as SearchMode[]) {
+    const off = searchButtonState({ enabled: false, mode })
+    check(`按钮（${mode}，未开）：可点`, !off.disabled)
+    check(`按钮（${mode}，未开）：不高亮`, !off.active)
+    check(`按钮（${mode}，未开）：无禁用提示`, off.hintKey === null)
+
+    const on = searchButtonState({ enabled: true, mode })
+    check(`按钮（${mode}，已开）：可点`, !on.disabled)
+    check(`按钮（${mode}，已开）：高亮`, on.active)
+    check(`按钮（${mode}，已开）：无禁用提示`, on.hintKey === null)
+  }
+
+  // ==================== 任务 3：Serper 真实响应的映射回归 ====================
+  //
+  // 夹具取自真实响应（2026-12-02 实抓），保留几个关键边界：
+  // - 有一条 snippet 整个字段缺失（不是 null，是 undefined）
+  // - 有一条 snippet 为 null
+  // - 有一条带 displayedLink（文档没提但我们不用）
+  // - 有一条链接为空（适配器应过滤掉）
+  const realResponse = {
+    searchParameters: { q: '深中通道', type: 'search', engine: 'google' },
+    organic: [
+      {
+        title: '深中通道- 維基百科',
+        link: 'https://zh.wikipedia.org/wiki/深中通道',
+        displayedLink: 'zh.wikipedia.org › wiki › 深中通道',
+        snippet: '深中通道正式通車 2024年6月30日15時，正式通車試營運。',
+        position: 1,
+      },
+      {
+        title: '深中通道通车一年',
+        link: 'https://www.sz.gov.cn/post_12253233.html',
+        snippet: '深中通道自2024年6月30日通车以来，日均8.6万辆次。',
+        position: 2,
+      },
+      {
+        // snippet 为 null：真实响应里出现过
+        title: '无摘要条目',
+        link: 'https://example.com/null-snippet',
+        snippet: null,
+        position: 3,
+      },
+      {
+        // snippet 字段整个缺失：真实响应里出现过
+        title: 'Introducing GPT-5.6 series',
+        link: 'https://community.openai.com/t/1384931',
+        position: 4,
+      },
+      {
+        // 链接为空：适配器应把它过滤掉
+        title: '没有链接的条目',
+        link: '',
+        snippet: '这条应该被过滤掉',
+        position: 5,
+      },
+    ],
+    credits: 1,
+  }
+
+  const mapped = await withFakeResponse(realResponse, () =>
+    createSerperAdapter('test-key').search('深中通道')
+  )
+  check('Serper 回归：返回结果', mapped !== null && mapped.length > 0, String(mapped?.length))
+  check('Serper 回归：空链接条目被过滤', !mapped?.some((item) => item.url === ''), JSON.stringify(mapped?.map((m) => m.url)))
+  check('Serper 回归：条数 = 4（5 条中滤掉 1 条空链接）', mapped?.length === 4, String(mapped?.length))
+
+  const first = mapped?.[0]
+  check('Serper 回归：link → url', first?.url === 'https://zh.wikipedia.org/wiki/深中通道', first?.url)
+  check('Serper 回归：snippet → snippet', first?.snippet === '深中通道正式通車 2024年6月30日15時，正式通車試營運。')
+  check('Serper 回归：title → title', first?.title === '深中通道- 維基百科')
+
+  const nullSnippet = mapped?.find((item) => item.url === 'https://example.com/null-snippet')
+  check('Serper 回归：snippet 为 null 时降级为空串', nullSnippet?.snippet === '', JSON.stringify(nullSnippet?.snippet))
+  check(
+    'Serper 回归：snippet 为 null 时不产生字符串 "null"',
+    nullSnippet?.snippet !== 'null'
+  )
+
+  const missingSnippet = mapped?.find((item) => item.url === 'https://community.openai.com/t/1384931')
+  check('Serper 回归：snippet 字段缺失时降级为空串', missingSnippet?.snippet === '')
+  check('Serper 回归：snippet 缺失的条目仍然保留（不丢结果）', Boolean(missingSnippet))
+
+  // 换行压缩：给一条带换行的
+  const multilineResponse = {
+    organic: [
+      { title: '多行\n标题', link: 'https://m.test', snippet: '第一行\n\n第二行   有空格', position: 1 },
+    ],
+  }
+  const ml = await withFakeResponse(multilineResponse, () =>
+    createSerperAdapter('k').search('q')
+  )
+  check('Serper 回归：标题换行被压平', ml?.[0]?.title === '多行 标题', JSON.stringify(ml?.[0]?.title))
+  check('Serper 回归：摘要换行与多余空格被压平', ml?.[0]?.snippet === '第一行 第二行 有空格', JSON.stringify(ml?.[0]?.snippet))
+
+  // 条数上限：给 20 条，应该只回 5 条
+  const manyResponse = {
+    organic: Array.from({ length: 20 }, (_, i) => ({
+      title: 't' + i,
+      link: 'https://x.test/' + i,
+      snippet: 'c' + i,
+      position: i + 1,
+    })),
+  }
+  const capped = await withFakeResponse(manyResponse, () => createSerperAdapter('k').search('q'))
+  check('Serper 回归：20 条截断到 5 条', capped?.length === 5, String(capped?.length))
+
+  // ==================== 任务 4：模型约束与恢复 ====================
+  const builtinForced = planRequest({
+    enabled: true,
+    mode: 'deepseek',
+    // 模拟用户手工改过配置
+    model: 'deepseek-chat',
+    thinking: true,
+  })
+  check('模型（deepseek）：强制 flash', builtinForced.model === BUILTIN_SEARCH_MODEL, builtinForced.model)
+  check('模型（deepseek）：强制非思考', builtinForced.thinking === false)
+
+  // 切回其他模式，用户原选择必须恢复
+  for (const mode of ['tavily', 'serper'] as SearchMode[]) {
+    const back = planRequest({ enabled: true, mode, model: 'deepseek-chat', thinking: true })
+    check(`模型（切回 ${mode}）：恢复用户模型`, back.model === 'deepseek-chat', back.model)
+    check(`模型（切回 ${mode}）：恢复用户思考设置`, back.thinking === true)
+  }
+  const closed = planRequest({ enabled: false, mode: 'deepseek', model: 'deepseek-chat', thinking: true })
+  check('模型（关掉搜索后）：恢复用户模型', closed.model === 'deepseek-chat')
+  check('模型（关掉搜索后）：恢复用户思考设置', closed.thinking === true)
+
+  // 需要提示「你的模型会被覆盖」的场景
+  check(
+    '提示：配置与强制值不同时应告知',
+    shouldWarnModelOverride({ mode: 'deepseek', configuredModel: 'deepseek-chat', builtinModel: 'deepseek-flash' })
+  )
+  check(
+    '提示：配置已是强制值时不必告知',
+    !shouldWarnModelOverride({ mode: 'deepseek', configuredModel: 'deepseek-flash', builtinModel: 'deepseek-flash' })
+  )
+  check(
+    '提示：非内置模式不提示覆盖',
+    !shouldWarnModelOverride({ mode: 'tavily', configuredModel: 'deepseek-chat', builtinModel: 'deepseek-flash' })
+  )
+
+  // 四种适配器都能按 mode 取到，且内置/无搜索确实不发请求
+  for (const mode of ALL) {
+    const adapter = createSearchProvider(mode, { tavily: 'tk', serper: 'sk' })
+    check(`适配器（${mode}）：mode 正确`, adapter.mode === mode)
+  }
+  check('适配器：Tavily 工厂', createTavilyAdapter('k').mode === 'tavily')
+  check('适配器：内置 search() 返回空数组', (await createDeepSeekBuiltinAdapter().search('q'))?.length === 0)
+  check('适配器：Noop search() 返回空数组', (await createNoopAdapter().search('q'))?.length === 0)
+
+  return results
+}

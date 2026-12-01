@@ -5,6 +5,7 @@ import {
   useSettings,
 } from '../../services/settings.js'
 import { needsSearchKey, type SearchMode } from '../../services/search/providers.js'
+import { BUILTIN_SEARCH_MODEL } from '../../services/chat/requestPlan.js'
 import { useTranslate } from '../../i18n/index.js'
 import { Select } from '../base/Select.js'
 import styles from './Settings.module.css'
@@ -137,6 +138,21 @@ export const SearchSettingsField = () => {
                     provider: MODES.find((item) => item.value === mode)?.label ?? '',
                   })}
         </div>
+
+        {/*
+          DeepSeek 内置模式：把强制值直接摆出来。
+
+          这个项目没有模型选择器 UI，模型来自 provider 配置。所以
+          「UI 显示与实际不符」只会在用户手工改过配置时出现——
+          与其等他自己发现请求被静默换了模型，不如在这里明说。
+        */}
+        {mode === 'deepseek' ? (
+          <div className={styles.searchForcedModel}>
+            <span className={styles.searchForcedLabel}>{t('searchForcedModelLabel')}</span>
+            <code className={styles.mono}>{BUILTIN_SEARCH_MODEL}</code>
+            <span className={styles.searchForcedNote}>{t('searchForcedThinkingOff')}</span>
+          </div>
+        ) : null}
 
         {home ? (
           <div className={styles.description}>

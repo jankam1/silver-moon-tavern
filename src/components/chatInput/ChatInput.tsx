@@ -10,6 +10,7 @@ import {
 } from '../base/icons.js'
 import { getSearchApiKey, setSearch, setThinking, useSettings } from '../../services/settings.js'
 import { needsSearchKey } from '../../services/search/providers.js'
+import { searchButtonState } from '../../services/search/uiState.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
 import {
@@ -56,6 +57,28 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
   const searchMode = useSettings((state) => state.searchSettings.mode)
+  /**
+   * 搜索按钮的呈现状态。
+   *
+   * 判定抽在 searchButtonState 里，这样「none 模式禁用」这类规则
+   * 可以被单测覆盖，不必靠人眼看界面。
+   */
+  const searchButton = searchButtonState({ enabled: search, mode: searchMode })
+  const searchDisabled = searchButton.disabled
+
+  /**
+   * 切到 none 模式时把残留的搜索开关关掉。
+   *
+   * 场景：用户先在 Tavily 模式打开了搜索，然后去设置里改成「无搜索」。
+   * 此时 search 仍是 true，按钮虽被禁用但状态是亮的；更要紧的是
+   * 发送时那个标记还在，会让整条链路多走一遍「要搜索」的判断。
+   * 这里统一复位，界面与行为保持一致。
+   */
+  useEffect(() => {
+    if (searchDisabled && search) {
+      setSearch(false)
+    }
+  }, [searchDisabled, search])
   const searching = useChatStore(
     (state) => sessionId !== null && state.searching[sessionId] === true
   )
@@ -243,17 +266,32 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               <span className={styles.toggleLabel}>{t('thinkingSwitch')}</span>
             </button>
           </Tooltip>
-          <Tooltip content={t('deactivatedSearchTooltip')}>
+          {/*
+            搜索按钮。
+            none 模式下直接禁用：点了会高亮却不发生任何事，玩家会困惑
+            是不是坏了。禁用 + tooltip 说清原因，比事后弹提示更早解决问题。
+          */}
+          <Tooltip
+            content={
+              searchButton.hintKey === 'searchDisabledInNoneMode'
+                ? t('searchDisabledInNoneMode')
+                : t('deactivatedSearchTooltip')
+            }
+          >
             <button
               type="button"
-              className={clsx(styles.toggle, search && styles.selected)}
+              className={clsx(styles.toggle, searchButton.active && styles.selected)}
               aria-label={t('search')}
-              aria-pressed={search}
+              aria-pressed={searchButton.active}
+              aria-disabled={searchButton.disabled}
+              disabled={searchButton.disabled}
               // 搜索是一次性授权：激活后下一句发送就会联网，发完自动复位
               onClick={() => setSearch(!search)}
             >
               <IconGlobeLanguageOutline14 />
-              <span className={styles.toggleLabel}>{search ? t('searchSeeking') : t('search')}</span>
+              <span className={styles.toggleLabel}>
+                {searchButton.active ? t('searchSeeking') : t('search')}
+              </span>
             </button>
           </Tooltip>
         </div>
