@@ -130,6 +130,7 @@ export const zh = {
     '开启后，搜索模式下将使用深度思考搜索（多步推理），响应更慢但更准；关闭则使用标准联网搜索。',
   searchNoKey: '请先在设置中填入 {provider} 的 API Key',
   searchFailed: '搜索失败，已回退到普通对话',
+  searchFailedReason: '搜索失败（{reason}），已回退到普通对话',
   searchSearching: '正在搜索…',
   historyImport: '导入历史对话',
   historyImportConfirm: '确认导入',

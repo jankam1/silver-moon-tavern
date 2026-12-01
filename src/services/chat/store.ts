@@ -1778,12 +1778,28 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         if (request.search && searchResults === undefined && isClientSearchMode(searchMode)) {
           const keys = useSettings.getState().searchSettings.keys
           const adapter = createSearchProvider(searchMode, keys)
+          /** 失败原因：适配器不抛异常，靠回调把细节带回来，好让提示说清是哪一步坏了 */
+          let searchError: string | null = null
           // 标记「搜索中」：界面据此显示搜索提示，而不是空白等待
           set((state) => ({ searching: { ...state.searching, [sessionId]: true } }))
           try {
             searchResults =
-              (await adapter.search(request.question.content, { signal: controller.signal })) ??
-              undefined
+              (await adapter.search(request.question.content, {
+                signal: controller.signal,
+                onError: (reason) => {
+                  searchError = reason
+                },
+              })) ?? undefined
+          } catch (error) {
+            /**
+             * 适配器承诺不抛异常，这里是最后一道防线。
+             *
+             * 搜索一旦抛到这里，会被外层的「附件准备阶段」catch 当成
+             * 上传失败——玩家看到的是一句「上传失败」，而真正的原因
+             * （Key 无效、网络不通）彻底丢失。所以就地吞掉，降级成普通对话。
+             */
+            searchError = error instanceof Error ? error.message : String(error)
+            searchResults = undefined
           } finally {
             // 无论成败都清掉，避免界面卡在「搜索中」。
             // 用解构代替 delete：动态 delete 会让对象退化成字典模式，
@@ -1794,10 +1810,19 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             })
           }
           if (searchResults === undefined) {
-            // 降级：告诉玩家这次没搜到，免得他以为搜索生效了却答得不对
+            // 降级：告诉玩家这次没搜到，免得他以为搜索生效了却答得不对。
+            // 带上失败原因——「搜索失败」四个字没法让人判断该改 Key 还是等网络。
             // 玩家主动中止时不弹：那不是失败，是他自己不要了
             if (!controller.signal.aborted) {
-              showToast({ key: 'searchFailed', type: 'error' })
+              showToast(
+                searchError
+                  ? {
+                      key: 'searchFailedReason',
+                      type: 'error',
+                      params: { reason: searchError },
+                    }
+                  : { key: 'searchFailed', type: 'error' }
+              )
             }
           } else {
             // 拿到结果才记一笔，界面据此显示来源；只记标题与链接，不存摘要正文

@@ -20,6 +20,8 @@ import {
 import { planRequest, BUILTIN_SEARCH_MODEL } from '../../src/services/chat/requestPlan.js'
 import { canSearch, searchButtonState, shouldWarnModelOverride } from '../../src/services/search/uiState.js'
 import { setSearchApiKey, setSearchMode, useSettings } from '../../src/services/settings.js'
+import { buildReplyView } from '../../src/services/chat/view.js'
+import type { AssistantMessage } from '../../src/services/chat/types.js'
 import {
   createSerperAdapter,
   createTavilyAdapter,
@@ -76,12 +78,16 @@ const buildTools = (declareWebSearch: boolean, readUrl = true): { type: string }
   return tools
 }
 
-/** 拿真实 Serper 响应做夹具：拦 fetch 返回它。 */
-const withFakeResponse = async <T,>(body: unknown, run: () => Promise<T>): Promise<T> => {
+/** 拦 fetch，返回指定的状态码与响应体。 */
+const withFakeStatus = async <T,>(
+  status: number,
+  body: unknown,
+  run: () => Promise<T>
+): Promise<T> => {
   const original = globalThis.fetch
   globalThis.fetch = (async () =>
     new Response(JSON.stringify(body), {
-      status: 200,
+      status,
       headers: { 'content-type': 'application/json' },
     })) as typeof fetch
   try {
@@ -90,6 +96,10 @@ const withFakeResponse = async <T,>(body: unknown, run: () => Promise<T>): Promi
     globalThis.fetch = original
   }
 }
+
+/** 拿真实 Serper 响应做夹具：拦 fetch 返回它。 */
+const withFakeResponse = async <T,>(body: unknown, run: () => Promise<T>): Promise<T> =>
+  withFakeStatus(200, body, run)
 
 export const runSearchTodosVerify = async (): Promise<CheckResult[]> => {
   results.length = 0
@@ -443,8 +453,96 @@ export const runSearchTodosVerify = async (): Promise<CheckResult[]> => {
     check(`适配器（${mode}）：mode 正确`, adapter.mode === mode)
   }
   check('适配器：Tavily 工厂', createTavilyAdapter('k').mode === 'tavily')
-  check('适配器：内置 search() 返回空数组', (await createDeepSeekBuiltinAdapter().search('q'))?.length === 0)
-  check('适配器：Noop search() 返回空数组', (await createNoopAdapter().search('q'))?.length === 0)
+  check('适配器（内置）：search() 返回空数组', (await createDeepSeekBuiltinAdapter().search('q'))?.length === 0)
+  check('适配器（Noop）：search() 返回空数组', (await createNoopAdapter().search('q'))?.length === 0)
+
+  // ==================== 任务 5：搜索失败不能拖垮整轮 ====================
+  //
+  // 旧实现往 console 打日志前先读了 process.env.SEARCH_QUIET，
+  // 而浏览器里根本没有 process → ReferenceError 从失败分支里抛出去，
+  // 冒泡到 store 的「附件准备阶段」被当成上传失败：
+  // 玩家看到「上传失败」，对话请求根本没发出，也看不到失败原因。
+  // 下面几条守的就是：失败必须是「返回 null + 回传原因」，绝不能抛。
+  let httpReason = ''
+  const denied = await withFakeStatus(403, { message: 'Unauthorized.' }, () =>
+    createSerperAdapter('bad-key').search('深中通道', {
+      onError: (reason) => {
+        httpReason = reason
+      },
+    })
+  )
+  check('搜索 403：返回 null（不抛异常）', denied === null)
+  check('搜索 403：原因带回调用方且指明 Key 问题', httpReason.includes('403'), httpReason)
+
+  let emptyReason = ''
+  const emptyOut = await withFakeResponse({ organic: [] }, () =>
+    createSerperAdapter('k').search('深中通道', {
+      onError: (reason) => {
+        emptyReason = reason
+      },
+    })
+  )
+  check('搜索无结果：返回 null', emptyOut === null)
+  check('搜索无结果：原因是「没有可用结果」', emptyReason.includes('可用结果'), emptyReason)
+
+  // 模拟浏览器：全局没有 process 时，失败路径依然不能抛。
+  // 这条是真正的回归防线——谁再把 process.env 塞回日志函数，这里会红。
+  const savedProcess = (globalThis as { process?: unknown }).process
+  let processMissingThrew = false
+  let processReason = ''
+  try {
+    ;(globalThis as { process?: unknown }).process = undefined
+    await withFakeStatus(500, { error: 'boom' }, () =>
+      createSerperAdapter('k').search('x', {
+        onError: (reason) => {
+          processReason = reason
+        },
+      })
+    )
+  } catch {
+    processMissingThrew = true
+  } finally {
+    ;(globalThis as { process?: unknown }).process = savedProcess
+  }
+  check('没有 process 时搜索失败也不抛异常（浏览器环境）', !processMissingThrew)
+  check('没有 process 时仍能拿到失败原因', processReason.includes('500'), processReason)
+
+  // ==================== 任务 6：客户端搜索结果在界面上可见 ====================
+  //
+  // 客户端搜索没有 server_tool_use 块，旧 view 只认那种块，
+  // 于是「搜索成功」在界面上毫无痕迹：按钮已复位，玩家无从判断到底搜没搜。
+  const searchedReply = {
+    id: 'r1',
+    role: 'assistant',
+    createdAt: 0,
+    model: 'deepseek-flash',
+    thinking: false,
+    search: true,
+    prefix: true,
+    status: 'done',
+    blocks: [],
+    searchResults: [
+      { title: '中国天气网', url: 'https://www.weather.com.cn/' },
+      { title: 'Weather.com', url: 'https://weather.com/' },
+    ],
+  } as AssistantMessage
+  const searchedView = buildReplyView(searchedReply, false)
+  check(
+    '客户端搜索：来源进入 view.searchResults',
+    searchedView.searchResults.length === 2,
+    String(searchedView.searchResults.length)
+  )
+  check(
+    '客户端搜索：标题与链接保留',
+    searchedView.searchResults[0]?.title === '中国天气网' &&
+      searchedView.searchResults[0]?.url === 'https://www.weather.com.cn/',
+    JSON.stringify(searchedView.searchResults[0])
+  )
+  check(
+    '客户端搜索：没有搜索结果的回复不产生来源',
+    buildReplyView({ ...searchedReply, searchResults: undefined } as AssistantMessage, false)
+      .searchResults.length === 0
+  )
 
   return results
 }

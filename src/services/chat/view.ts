@@ -195,6 +195,24 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
   let mergedThinking: ThinkingStep | null = null
   let pendingText: { index: number; text: string; citations?: TextCitation[] }[] = []
 
+  /**
+   * 客户端搜索（Tavily / Serper）的结果。
+   *
+   * 这类搜索发生在请求之前，服务端只会看到拼进去的 <search_results>，
+   * 不会产生 server_tool_use 块。所以上面那轮收集对它们完全无效——
+   * 玩家发完消息只能看到一句普通回答，按钮已经复位，
+   * 根本无从判断「这一轮到底有没有联网」。
+   *
+   * 放在块循环之前：来源编号按「客户端结果 → 服务端工具结果」的顺序排，
+   * 与它们在对话里出现的先后一致。
+   */
+  for (const item of reply.searchResults ?? []) {
+    const source = registry.add(item.url, item.title, null)
+    if (source && !searchResults.includes(source)) {
+      searchResults.push(source)
+    }
+  }
+
   // 来源编号按搜索结果、打开的网页在回复中出现的顺序，与正文引用无关
   for (const block of reply.blocks) {
     if (block.type !== 'server_tool_use') {

@@ -36,6 +36,13 @@ export type SearchKeys = {
 export type SearchContext = {
   /** 外部中止信号（玩家点停止、切换会话） */
   signal?: AbortSignal
+  /**
+   * 失败原因（人话，带 HTTP 状态等）。
+   *
+   * 适配器**不抛异常**，所以调用方拿不到失败细节；没有这条回调，
+   * 上层只能提示「搜索失败」，玩家无从判断是 Key 错了、额度没了还是网络不通。
+   */
+  onError?: (reason: string) => void
 }
 
 /** 统一契约：给一句查询，拿回几条结果。 */
@@ -68,12 +75,17 @@ const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
 /**
  * 失败时的控制台日志。
  *
- * 测试会大量触发失败路径，堆一屏日志不好看；用 SEARCH_QUIET
- * 这种「测试里显式关掉」的开关比全局静音更可控——
- * 真实使用中这些信息恰恰是最该看到的。
+ * **千万别读 `process.env.SEARCH_QUIET`**：rspack 只替换 `process.env.NODE_ENV`
+ * 这个字面量，浏览器里根本没有 `process` 对象。旧版写的是
+ * `process.env.NODE_ENV !== 'production' && process.env.SEARCH_QUIET !== '1'`，
+ * 开发构建里前半段为真、后半段求值时直接抛 ReferenceError——
+ * 而 warn 恰恰在每条失败分支里被调用，于是「搜索失败」变成
+ * 「整轮请求异常」，界面显示「上传失败」，连失败提示都到不了玩家眼前。
  */
+const SEARCH_DEBUG = process.env.NODE_ENV !== 'production'
+
 const warn = (message: string) => {
-  if (process.env.NODE_ENV !== 'production' && process.env.SEARCH_QUIET !== '1') {
+  if (SEARCH_DEBUG) {
     // eslint-disable-next-line no-console
     console.warn('[search] ' + message)
   }
@@ -106,7 +118,22 @@ const runHttpSearch = async (
 ): Promise<SearchResult[] | null> => {
   const trimmedKey = apiKey.trim()
   const trimmedQuery = query.trim()
-  if (!trimmedKey || !trimmedQuery) {
+  /** 把失败原因同时送到控制台和调用方；任何一条失败路径都必须走它 */
+  const fail = (reason: string) => {
+    // 日志永远不能影响控制流：这里再包一层，免得哪天日志本身出问题
+    // 又把「搜索失败」升级成「整轮请求异常」
+    try {
+      warn(`${label}：${reason}`)
+    } catch {
+      // 忽略
+    }
+    context?.onError?.(reason)
+    return null
+  }
+  if (!trimmedKey) {
+    return fail('没有填写 Key')
+  }
+  if (!trimmedQuery) {
     return null
   }
 
@@ -120,22 +147,29 @@ const runHttpSearch = async (
     const response = await fetch(url, init)
     if (!response.ok) {
       // 401/403 是 Key 问题，429 是配额，都是用户该知道的
-      warn(`${label} 返回 HTTP ${response.status}`)
-      return null
+      return fail(
+        response.status === 401 || response.status === 403
+          ? `HTTP ${response.status}（Key 无效或没有权限）`
+          : response.status === 429
+            ? 'HTTP 429（请求太频繁或额度用尽）'
+            : `HTTP ${response.status}`
+      )
     }
     const data: unknown = await response.json()
     const usable = parse(data).slice(0, SEARCH_RESULT_LIMIT)
     if (usable.length === 0) {
-      warn(`${label} 没有返回可用结果`)
-      return null
+      return fail('服务商没有返回可用结果')
     }
     return usable
   } catch (error) {
     // 超时会走到这里（AbortError）；玩家中止也会，但那种情况已经被 signal 拦下
-    if (!context?.signal?.aborted) {
-      warn('搜索失败：' + (error instanceof Error ? error.message : String(error)))
+    if (context?.signal?.aborted) {
+      return null
     }
-    return null
+    if (controller.signal.aborted) {
+      return fail(`请求超时（${Math.round(SEARCH_TIMEOUT_MS / 1000)} 秒）`)
+    }
+    return fail('网络错误：' + (error instanceof Error ? error.message : String(error)))
   } finally {
     clearTimeout(timer)
     context?.signal?.removeEventListener('abort', onAbort)

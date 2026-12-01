@@ -137,6 +137,7 @@ export const en = {
     'When on, search uses deep-thinking search (multi-step reasoning): slower but more accurate. When off, standard web search.',
   searchNoKey: 'Add a {provider} API key in Settings first',
   searchFailed: 'Search failed, fell back to a normal reply',
+  searchFailedReason: 'Search failed ({reason}), fell back to a normal reply',
   searchSearching: 'Searching…',
   historyImport: 'Import chat history',
   historyImportConfirm: 'Import',
