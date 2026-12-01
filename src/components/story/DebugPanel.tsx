@@ -135,10 +135,29 @@ export const DebugPanel = ({ sessionId }: { sessionId: string }) => {
               value={trace.gate ?? '尚未评估'}
               tone={trace.gate === '已弹出判定面板' ? 'ok' : undefined}
             />
+            <Field
+              label="缓存命中（本轮 / 累计）"
+              value={
+                trace.cache
+                  ? `${pct(trace.cache.rate)} / ${pct(trace.cache.cumulative)}（hit ${trace.cache.hit} · miss ${trace.cache.miss}）`
+                  : '未拿到 usage'
+              }
+              tone={
+                trace.cache?.cumulative === null || trace.cache?.cumulative === undefined
+                  ? undefined
+                  : trace.cache.cumulative >= 0.8
+                    ? 'ok'
+                    : 'bad'
+              }
+            />
           </div>
 
           <Block label="system 全文" text={request?.system ?? '—'} lines={6} />
-          <Block label="最后一条 user（含 reminder，实际发出的原文）" text={request?.lastContent ?? '—'} lines={10} />
+          <Block
+            label="最后一条 user（动态段 + 玩家输入，实际发出的原文）"
+            text={request?.lastContent ?? '—'}
+            lines={10}
+          />
           <Block
             label={`模型返回的原始文本（未截断，${trace.rawText.length} 字）`}
             text={trace.rawText || '（还没有正文）'}
@@ -182,6 +201,10 @@ const Field = ({
     </span>
   </div>
 )
+
+/** 命中率显示：null 表示还没有可算的轮次（第一轮必然 miss）。 */
+const pct = (value: number | null | undefined): string =>
+  value === null || value === undefined ? '—' : `${(value * 100).toFixed(0)}%`
 
 const Block = ({
   label,

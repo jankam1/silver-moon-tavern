@@ -4,11 +4,18 @@ import type { Character, PromptSection, StoryCard } from './types.js'
 /**
  * 系统提示拼装。
  *
- * 七段按固定顺序拼接，每段独立开关；auto 段从对应模块生成，manual 段用用户正文，
- * fixed 段（输出协议）不可编辑。用户在 override 里写了内容就用 override。
+ * 分两层，分界线是「这段内容会不会在正常游玩中变」：
+ *
+ * 1. 静态层 → buildSystemPrompt，拼成请求的 system 字段。
+ *    身份总则、世界边界、判定规则、角色卡、叙事风格、输出协议。
+ *    这一层必须逐字节稳定：DeepSeek 的前缀缓存按精确字节匹配，
+ *    System 里混进一个每轮都变的数字，后面整段历史就全部要重新计费。
+ *
+ * 2. 动态层 → buildDynamicBlocks，注入到本轮 user 消息的后缀里。
+ *    事件与时钟进度、长期记忆（摘要和事实）。
  *
  * 拼装顺序有讲究：越靠前的内容模型记得越牢。所以边界（世界观）在前，
- * 判定与角色居中，协议靠后，长期记忆最后（最近的内容权重最高）。
+ * 判定与角色居中，协议靠后。动态内容本来就该在最后——它是这一轮的新信息。
  */
 
 /** 单段生成：返回空串表示这一段没有内容，拼装时跳过。 */
@@ -381,10 +388,16 @@ const renderMemory = (card: StoryCard): string => {
   return lines.join('\n')
 }
 
-/** 单段的生成内容：auto 段按 source 从模块拼，manual / fixed 段用 content。 */
+/**
+ * 单段的生成内容。
+ *
+ * auto 与 dynamic 的差别只在「拼到哪」：两者都由 source 从模块生成，
+ * 所以这里共用一套 switch。manual / fixed 用用户正文。
+ */
 const generatedSection = (section: PromptSection, card: StoryCard): string => {
   switch (section.mode) {
     case 'auto':
+    case 'dynamic':
       switch (section.source) {
         case 'world':
           return renderWorld(card)
@@ -424,15 +437,30 @@ const renderSection = (section: PromptSection, card: StoryCard): string =>
 const withTitle = (section: PromptSection, body: string): string =>
   body ? `【${section.title}】\n${body}` : ''
 
+/** 是不是进 System 的静态段。 */
+const isStaticSection = (section: PromptSection): boolean => section.mode !== 'dynamic'
+
 /**
- * 拼出一张故事卡的系统提示。
+ * 拼出一张故事卡的**静态**系统提示。
+ *
+ * 只收 static 段：role / world / rules / cast / narrative / protocol，
+ * 以及 prompt.forbidden。dynamic 段（events / memory）走 buildDynamicBlocks，
+ * 最终注入到本轮 user 的后缀里。
+ *
+ * 这个函数的结果必须是「同一张卡片永远得到同一串字节」：
+ * 它进了 DeepSeek 的前缀缓存，只要一个字符变了，后面的全部历史都要重新计费。
+ * 所以这里绝不允许出现时间、随机 id、每轮变化的数值。
+ * （唯一会变的是用户自己在设定库里改了卡片——那是主动行为，缓存失效也合理。）
+ *
  * 超过 budget 时只做提醒，不截断——截断比超预算更伤质量。
  */
 export const buildSystemPrompt = (card: StoryCard): string => {
   const parts: string[] = []
   for (const section of card.prompt.sections) {
-    const body = renderSection(section, card)
-    const block = withTitle(section, body)
+    if (!isStaticSection(section)) {
+      continue
+    }
+    const block = withTitle(section, renderSection(section, card))
     if (block) {
       parts.push(block)
     }
@@ -443,7 +471,24 @@ export const buildSystemPrompt = (card: StoryCard): string => {
   return parts.join('\n\n')
 }
 
-/** 估算字数（按字符计），供编辑器显示预算。 */
+/**
+ * 拼出动态段：这些内容每轮都可能变，只能进本轮 user 的后缀。
+ *
+ * 返回顺序与 sections 里的声明顺序一致（缓存友好不是重点，
+ * 重点是同一份状态永远序列化成同一串字节）。
+ */
+export const buildDynamicBlocks = (
+  card: StoryCard
+): { id: string; title: string; body: string }[] =>
+  card.prompt.sections.flatMap((section) => {
+    if (isStaticSection(section)) {
+      return []
+    }
+    const body = renderSection(section, card)
+    return body ? [{ id: section.id, title: section.title, body }] : []
+  })
+
+/** 估算静态 System 的字数（按字符计），供编辑器显示预算。 */
 export const promptLength = (card: StoryCard): number => buildSystemPrompt(card).length
 
 /** 供编辑面板使用的单段摘要：原始值、生成值、生效长度都摆出来，界面不用自己再算一遍。 */
@@ -452,6 +497,8 @@ export type PromptSectionSummary = {
   title: string
   enabled: boolean
   mode: PromptSection['mode']
+  /** 这一段进 System 还是进后缀 */
+  static: boolean
   /** 生效字数：有覆写按覆写算，否则按生成内容算；与开关无关 */
   length: number
   /** 是否存在覆写 */
@@ -473,6 +520,7 @@ export const describeSections = (card: StoryCard): PromptSectionSummary[] =>
       title: section.title,
       enabled: section.enabled,
       mode: section.mode,
+      static: isStaticSection(section),
       length: effectiveSection(section, card).length,
       overridden: override.trim() !== '',
       content: section.content,

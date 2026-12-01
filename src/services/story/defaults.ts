@@ -268,7 +268,24 @@ export const DEFAULT_ROLE_PROMPT = [
   '- 不替玩家角色做决定、不替玩家说话、不宣布玩家的情绪。',
 ].join('\n')
 
-/** 七段式系统提示；源为 null 的是不绑定模块的人工段。 */
+/**
+ * 系统提示的分段。
+ *
+ * 划分标准只有一个：这段内容会不会在正常游玩中变。
+ *
+ * 进 System（必须逐字节稳定，才能吃到前缀缓存）：
+ *   role / world / rules / cast / narrative / protocol
+ *   —— 身份总则、世界设定、判定规则、角色初始卡、文风、输出协议。
+ *   world 与 cast 是「用户写的设定」，不是「运行时状态」：
+ *   剧情推进不会自动改它们，改了也是用户在设定库里主动改。
+ *
+ * 进本轮 user 后缀（每轮都可能变）：
+ *   events（时钟进度）/ memory（摘要与事实）
+ *   —— 这两个天然每轮变化，放进 System 会让缓存整段作废。
+ *
+ * 注意 role 段里绝不能出现时间、地点、HP 这类运行时的东西，
+ * 它就是「你是谁、怎么工作」，玩家的状态由后缀负责。
+ */
 export const createPromptModule = (): PromptModule => ({
   budget: 3000,
   forbidden: '',
@@ -291,14 +308,6 @@ export const createPromptModule = (): PromptModule => ({
     { id: 'rules', title: '判定规则', mode: 'auto', enabled: true, source: 'rules', content: '' },
     { id: 'cast', title: '角色与关系', mode: 'auto', enabled: true, source: 'cast', content: '' },
     {
-      id: 'events',
-      title: '事件与时钟',
-      mode: 'auto',
-      enabled: true,
-      source: 'events',
-      content: '',
-    },
-    {
       id: 'narrative',
       title: '叙事风格',
       mode: 'auto',
@@ -313,10 +322,19 @@ export const createPromptModule = (): PromptModule => ({
       enabled: true,
       content: OUTPUT_PROTOCOL,
     },
+    // 以下两段是动态的：进后缀，不进 System
+    {
+      id: 'events',
+      title: '事件与时钟',
+      mode: 'dynamic',
+      enabled: true,
+      source: 'events',
+      content: '',
+    },
     {
       id: 'memory',
       title: '长期记忆',
-      mode: 'auto',
+      mode: 'dynamic',
       enabled: true,
       source: 'state',
       content: '',

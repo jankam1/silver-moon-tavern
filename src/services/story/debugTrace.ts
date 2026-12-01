@@ -35,6 +35,8 @@ export type TurnTrace = {
   sessionId: string
   at: number
   request: TraceRequest | null
+  /** 本轮缓存用量与累计命中率；没拿到 usage 时为 null */
+  cache: { hit: number; miss: number; rate: number | null; cumulative: number | null } | null
   /** 流里收到的全部正文增量，未经任何截断（abort 之后的部分收不到） */
   rawText: string
   /** 流里收到的思考增量 */
@@ -79,6 +81,8 @@ export type TraceHandle = {
     providerModel: string
     messages: TraceMessage[]
   }) => void
+  /** 记录缓存用量；命中率低说明前缀没稳住 */
+  cache: (input: { hit: number; miss: number; rate: number | null; cumulative: number | null }) => void
   delta: (delta: { type: string; text?: string; thinking?: string }) => void
   marker: (state: { seen?: boolean; hit?: string | null }) => void
   abort: (source: 'check' | 'user') => void
@@ -91,6 +95,7 @@ export type TraceHandle = {
 
 const noop: TraceHandle = {
   request: () => {},
+  cache: () => {},
   delta: () => {},
   marker: () => {},
   abort: () => {},
@@ -113,6 +118,7 @@ export const beginTrace = (sessionId: string): TraceHandle => {
     sessionId,
     at: Date.now(),
     request: null,
+    cache: null,
     rawText: '',
     reasoningText: '',
     deltas: 0,
@@ -153,6 +159,10 @@ export const beginTrace = (sessionId: string): TraceHandle => {
         lastContent: last?.content ?? '',
         messages: input.messages,
       }
+      bump(true)
+    },
+    cache(input) {
+      trace.cache = input
       bump(true)
     },
     delta(delta) {

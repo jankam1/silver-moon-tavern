@@ -39,23 +39,42 @@ const SUPPORT_ENTRIES = [
   { name: 'chat-db', entry: resolve(root, 'src/services/chat/db.ts') },
 ]
 
+/**
+ * 递归收集某个目录下所有 .ts/.tsx 的 mtime，取最大值。
+ *
+ * 必须看 src/：测试是 bundle 进来编译的，src 改了而 unit 没改时，
+ * 只看 unit 的 mtime 就会判定「不用重建」，于是跑的是上一次的旧代码——
+ * 这个坑很隐蔽：测试全绿，但验的是已经改掉的行为。
+ */
+const newestMtime = (dir) => {
+  let newest = 0
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = resolve(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (entry.name === 'node_modules' || entry.name === 'dist') continue
+      newest = Math.max(newest, newestMtime(full))
+    } else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) {
+      const mtime = statSync(full).mtimeMs
+      if (mtime > newest) newest = mtime
+    }
+  }
+  return newest
+}
+
 /** 编译产物是否比源码旧。 */
 const needsBuild = () => {
   if (!existsSync(distDir)) {
     return true
   }
-  let newest = 0
-  for (const name of readdirSync(unitDir)) {
-    if (!name.endsWith(ENTRY_SUFFIX)) continue
-    const mtime = statSync(resolve(unitDir, name)).mtimeMs
-    if (mtime > newest) newest = mtime
-  }
+  let newest = newestMtime(unitDir)
   for (const support of SUPPORT_ENTRIES) {
     if (existsSync(support.entry)) {
       const mtime = statSync(support.entry).mtimeMs
       if (mtime > newest) newest = mtime
     }
   }
+  // 业务源码也算进来：测试 bundle 里打的就是它们
+  newest = Math.max(newest, newestMtime(resolve(root, 'src')))
   let oldestOut = Infinity
   for (const name of readdirSync(distDir)) {
     const mtime = statSync(resolve(distDir, name)).mtimeMs
@@ -112,6 +131,7 @@ const SUITES = [
   { name: 'check', module: 'check-verify', fn: 'runCheckVerify', desc: '判定解析与结算' },
   { name: 'state', module: 'state-verify', fn: 'runStateVerify', desc: '状态 / 时钟 / 态度' },
   { name: 'prompt', module: 'prompt-verify', fn: 'runPromptVerify', desc: '系统提示与提醒' },
+  { name: 'cache-layout', module: 'cache-layout-verify', fn: 'runCacheLayoutVerify', desc: '缓存优先布局' },
   { name: 'b2', module: 'b2-verify', fn: 'runB2Verify', desc: '触发器与存档' },
   { name: 'e2e', module: 'e2e-verify', fn: 'runE2eVerify', desc: '请求组装' },
   { name: 'llm', module: 'llm-verify', fn: 'runLlmVerify', desc: 'provider 抽象层' },

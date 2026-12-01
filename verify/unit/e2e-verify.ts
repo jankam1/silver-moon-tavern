@@ -218,7 +218,8 @@ export const runE2eVerify = async (): Promise<CheckResult[]> => {
   check('system：带上了核心冲突', sentSystem.includes('王室与教会争夺水源祭司的任命权'))
   check('system：带上了玩家角色卡', sentSystem.includes('沈砚') && sentSystem.includes('找回失踪的妹妹'))
   check('system：带上了 D20 规则', sentSystem.includes('d20') || sentSystem.includes('DC'))
-  check('system：带上了长期记忆', sentSystem.includes('银钥匙在沈砚身上'))
+  // 长期记忆改造后进的是本轮 user 后缀，不再进 System（见缓存优先布局）
+  check('system：不含长期记忆（已迁到后缀）', !sentSystem.includes('银钥匙在沈砚身上'))
   check('system：带上了输出协议', sentSystem.includes('[[check:'))
   check('system：长度合理', sentSystem.length > 200 && sentSystem.length < 8000, String(sentSystem.length))
 

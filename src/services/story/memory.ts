@@ -10,7 +10,12 @@ import { getContextRounds } from '../chat/reply.js'
  * 做法分两层：
  *   1. 请求组装时只发最近 KEEP_ROUNDS 轮原文（纯函数，无副作用）；
  *   2. 流式回复结束后，如果被挤掉的历史够多，静默地把它们压成一段摘要，
- *      追加进 card.state.memory.summary（下一次请求会经由 system 注入）。
+ *      追加进 card.state.memory.summary。
+ *
+ * 关于前缀缓存：摘要与事实在缓存优先布局里**进本轮 user 后缀，不进 System**。
+ * 这样每次压缩都只影响当轮那一条消息的尾部，不会让 System 变化、
+ * 也就不会让整段历史前缀失效。压缩本身仍然是「追加一条」，不是「重写全部」：
+ * mergeSummary 只 append，不修改已有条目，旧摘要的字一个都不动。
  *
  * 第二层是「补偿」而不是「必需」：即使压缩一次都没成功，
  * 请求也只是少带了些早期原文，不会崩；摘要只是让模型不要忘事。
@@ -85,9 +90,15 @@ export const isUsableSummary = (text: string): boolean => {
 /**
  * 把新摘要并入滚动摘要列表。
  *
+ * **只追加，不重写。** 这一条对前缀缓存很关键：
+ * 已经发出去过的摘要如果再被改写，模型看到的「记忆」就变了，
+ * 长线跑团里这种漂移会让人物设定前后矛盾。
+ * 所以这里做的是 append + 上限截断，且截断只发生在超限那一次，
+ * 一旦某条摘要还在列表里，它的文字就永远不变。
+ *
  * 保留最近 SUMMARY_KEEP 条；完全相同的不重复追加——
  * 压缩器对同一段历史可能被触发两次（上一轮失败重试），
- * 重复条目会让 system 里出现两段一样的文字。
+ * 重复条目会让后缀里出现两段一样的文字。
  */
 export const mergeSummary = (existing: string[], next: string): string[] => {
   const trimmed = next.trim()
@@ -97,7 +108,8 @@ export const mergeSummary = (existing: string[], next: string): string[] => {
   if (existing.at(-1) === trimmed) {
     return existing
   }
-  return [...existing, trimmed].slice(-SUMMARY_KEEP)
+  const appended = [...existing, trimmed]
+  return appended.length > SUMMARY_KEEP ? appended.slice(-SUMMARY_KEEP) : appended
 }
 
 /**
@@ -106,6 +118,9 @@ export const mergeSummary = (existing: string[], next: string): string[] => {
  * 约定压缩器用「事实：」前缀逐条列出不可推翻的设定，
  * 这里把它们摘出来并去重后放进 memory.facts —— facts 是「不可推翻」的语义，
  * 与 summary（会发生的事）分开，模型读到的权重不一样。
+ *
+ * 同样只追加：已存在的事实不会被改写或删除（去重除外），
+ * 否则「不可推翻」这个语义就自相矛盾了。
  */
 export const extractFacts = (summary: string, existing: string[]): string[] => {
   const found: string[] = []

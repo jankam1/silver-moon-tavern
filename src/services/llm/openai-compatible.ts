@@ -38,10 +38,17 @@ const toUsage = (raw: unknown): ChatUsage | undefined => {
   const source = raw as Record<string, unknown>
   const num = (value: unknown): number | undefined =>
     typeof value === 'number' && Number.isFinite(value) ? value : undefined
+  const cached = num(source.prompt_cache_hit_tokens)
+  const prompts = num(source.prompt_tokens) ?? num(source.input_tokens)
   return {
-    inputTokens: num(source.prompt_tokens) ?? num(source.input_tokens),
+    inputTokens: prompts,
     outputTokens: num(source.completion_tokens) ?? num(source.output_tokens),
-    cachedInputTokens: num(source.prompt_cache_hit_tokens),
+    cachedInputTokens: cached,
+    // miss 字段没给时按「总输入 - 命中」推：DeepSeek 两个字段都给，
+    // 但兼容端点不一定，推导值只用于日志，不参与任何计费判断
+    cacheMissInputTokens:
+      num(source.prompt_cache_miss_tokens) ??
+      (cached !== undefined && prompts !== undefined ? Math.max(0, prompts - cached) : undefined),
   }
 }
 

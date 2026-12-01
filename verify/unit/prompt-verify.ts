@@ -6,7 +6,12 @@
  * 状态行应该带哪些字段、没有状态时是否退回原文。
  */
 import { createRulesModule, createStoryCard } from '../../src/services/story/defaults.js'
-import { buildSystemPrompt, describeSections, promptLength } from '../../src/services/story/prompt.js'
+import {
+  buildDynamicBlocks,
+  buildSystemPrompt,
+  describeSections,
+  promptLength,
+} from '../../src/services/story/prompt.js'
 import {
   createStoryReminder,
   describeWorldEntries,
@@ -107,10 +112,32 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
   check('拼装：包含 NPC 的说话方式', system.includes('说话很轻，句子短'))
   check('拼装：包含关系且标出隐藏', system.includes('【隐】') && system.includes('莉安 → 沈砚'))
   check('拼装：包含 D20 难度阶梯', system.includes('DC 15') || system.includes('DC 20'))
-  check('拼装：包含时钟', system.includes('刺客逼近王都') && system.includes('3/6'))
-  check('拼装：包含长期记忆事实', system.includes('银钥匙在沈砚身上'))
   check('拼装：包含文风', system.includes('冷硬、克制'))
   check('拼装：包含输出协议', system.includes('[[check:'))
+
+  // ---------- 缓存优先布局：动态内容不进 System ----------
+  //
+  // 这几条是本次重构的核心契约。前缀缓存的匹配精度是「字节」，
+  // System 里只要混进一个每轮会变的值，后面整段历史就全部重新计费。
+  check('静态：System 不含时钟进度', !system.includes('刺客逼近王都'), '时钟每轮都变，必须进后缀')
+  check('静态：System 不含长期记忆事实', !system.includes('银钥匙在沈砚身上'), 'facts 每轮都可能追加')
+  check('静态：System 不含长期记忆摘要', !system.includes('沈砚在渡口遇到莉安'), 'summary 每次压缩都变')
+  check('静态：System 不含实时状态', !system.includes('第三日 黄昏') && !system.includes('银月城城门'))
+  check('静态：System 不含在场者态度读数', !system.includes('当前态度（-3 敌视'), '态度是运行时数据')
+  check('静态：System 里没有未替换的占位', !system.includes('undefined') && !system.includes('[object'))
+
+  // 动态块里该有的东西一个不少
+  const dynamic = buildDynamicBlocks(card)
+  const dynamicIds = dynamic.map((block) => block.id)
+  check('动态：拆出 events 与 memory 两段', dynamicIds.includes('events') && dynamicIds.includes('memory'), dynamicIds.join(','))
+  const dynamicText = dynamic.map((block) => block.body).join('\n')
+  check('动态：时钟进度在这里', dynamicText.includes('刺客逼近王都'))
+  check('动态：长期记忆事实在这里', dynamicText.includes('银钥匙在沈砚身上'))
+  check('动态：长期记忆摘要在这里', dynamicText.includes('沈砚在渡口遇到莉安'))
+  check('动态：静态段不在动态块里', !dynamicIds.includes('world') && !dynamicIds.includes('protocol'))
+
+  // System 稳定性的直接检验：只要没动卡片，同一张卡必须拼出同一串字节
+  check('静态：同一张卡重复拼装逐字节一致', buildSystemPrompt(card) === buildSystemPrompt({ ...card }))
 
   // ---------- 段落按顺序 ----------
   const order = ['【身份与总则】', '【世界边界】', '【判定规则】', '【角色与关系】']

@@ -1,5 +1,5 @@
-import type { MessageStreamEvent } from '../api/types.js'
-import type { ChatChunk } from './types.js'
+import type { MessageStreamEvent, MessageUsage } from '../api/types.js'
+import type { ChatChunk, ChatUsage } from './types.js'
 
 /**
  * 把 provider 层的 ChatChunk 适配成会话层已经在用的 MessageStreamEvent。
@@ -10,6 +10,27 @@ import type { ChatChunk } from './types.js'
  *
  * 续写前缀也依赖这套事件，所以映射必须保持 block 索引的单调递增。
  */
+/**
+ * provider 的用量映射到会话层的 MessageUsage。
+ *
+ * 会话层这套字段是 Anthropic 风格的，与 provider 的字段名不同：
+ * 缓存命中对应 cache_read_input_tokens，未命中对应 input_tokens。
+ * 只做字段搬运，缺失的保持 0——上层日志据此算命中率。
+ */
+const toMessageUsage = (usage: ChatUsage | undefined): MessageUsage | undefined => {
+  if (!usage) {
+    return undefined
+  }
+  const hit = usage.cachedInputTokens ?? 0
+  const miss = usage.cacheMissInputTokens ?? usage.inputTokens ?? 0
+  return {
+    input_tokens: miss,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: hit,
+    output_tokens: usage.outputTokens ?? 0,
+  }
+}
+
 export async function* toMessageEvents(
   chunks: AsyncIterable<ChatChunk>
 ): AsyncGenerator<MessageStreamEvent> {
@@ -71,7 +92,7 @@ export async function* toMessageEvents(
         yield {
           type: 'message_delta',
           delta: { stop_reason: 'end_turn', stop_sequence: null },
-          usage: undefined,
+          usage: toMessageUsage(chunk.usage),
         }
         yield { type: 'message_stop' }
         return

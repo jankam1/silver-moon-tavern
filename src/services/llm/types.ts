@@ -55,12 +55,19 @@ export type ChatChunk =
   | { type: 'done'; usage?: ChatUsage }
   | { type: 'error'; message: string }
 
-/** 用量统计；不同厂商给的字段不一定齐。 */
+/**
+ * 用量统计；不同厂商给的字段不一定齐。
+ *
+ * 缓存相关字段只有 DeepSeek 给得全，用来验证前缀缓存有没有生效：
+ * 命中率高说明 [System] + [历史] 这段前缀确实逐字节稳定。
+ */
 export type ChatUsage = {
   inputTokens?: number
   outputTokens?: number
-  /** 命中缓存的输入 token */
+  /** 命中缓存的输入 token（DeepSeek: prompt_cache_hit_tokens） */
   cachedInputTokens?: number
+  /** 未命中缓存的输入 token（DeepSeek: prompt_cache_miss_tokens） */
+  cacheMissInputTokens?: number
 }
 
 /** 一个服务商客户端：给请求，吐出流式分块。 */

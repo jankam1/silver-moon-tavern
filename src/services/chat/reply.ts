@@ -297,31 +297,60 @@ export const getContextRounds = (history: Message[]): [UserMessage, AssistantMes
 }
 
 /**
- * 把会话转成请求的 messages：只保留「提问 + 有回答的回复」成对的轮次，最后接上本轮提问。
+ * 历史里的一条 user 消息，还原成「它当初发出去的样子」。
+ *
+ * 这是缓存优先布局能成立的关键，值得把道理写清楚：
+ *
+ * 第 N 轮请求发出去的是 [..user_N(带动态前缀), ..]。
+ * 第 N+1 轮请求要命中缓存，它的前缀必须逐字节等于第 N 轮的整份 messages，
+ * 也就是里面那条 user_N 也必须**跟当初发出去的一字不差**。
+ *
+ * 但存储层只存玩家的原始输入（不带动态数据），如果直接发原文，
+ * 字节就从这条消息起全部错位，后面的历史每一轮都要重新计费。
+ *
+ * 所以发送时要用快照还原：assistant 上的 latestReminder 存着「它回答的那一轮，
+ * user 实际发出去是什么文本」。历史里存原文、发送时用快照——两件事分开，
+ * 存储干净，前缀稳定。
+ *
+ * 没有快照的历史消息（普通聊天、旧数据、外部导入）按原文发。
+ */
+const toHistoryUserParam = (user: UserMessage, reply: AssistantMessage): MessageParam => {
+  const sent = reply.latestReminder
+  return sent ? toUserParam({ ...user, content: sent }) : toUserParam(user)
+}
+
+/**
+ * 把会话转成请求的 messages：只保留「提问 + 有回答的回复」成对的轮次。
  * 失败或没有回答的轮次不进上下文。续写时末尾再带上本轮 assistant。
+ *
+ * 历史只发纯对话——但那句话说的是**存储**。发送时每条历史 user 都会用
+ * 快照还原成当初发出去的字节（见 toHistoryUserParam），这样
+ * [System] + [历史] 这段前缀在轮次之间才不会漂移。
+ *
+ * 本条提问的正文由 questionText 提供：store 把动态数据组装成带边界符的
+ * 后缀文本后传进来。那个组装结果不写回会话，历史里留的始终是玩家原文。
  *
  * keepRounds：只保留最近这么多轮原文，更早的轮次直接不发。
  * 早期的信息不是丢了——它们已经被压缩进 card.state.memory.summary / facts，
- * 走 system 注入。这是长线跑团不让 token 线性膨胀的关键。
+ * 随本轮后缀一起发给模型。这是长线跑团不让 token 线性膨胀的关键。
  * 传 null / undefined 表示不限制（验证与回放场景需要完整历史）。
+ *
+ * 注意：截断一旦发生，前缀就会变——那是正常现象，缓存在那一刻失效一次，
+ * 之后又稳定下来。压缩同理。
  */
 export const toRequestMessages = (
   history: Message[],
   question: UserMessage,
   prefix?: AssistantMessage,
   thinking = prefix?.thinking ?? false,
-  latestReminder?: string,
+  /**
+   * 本轮提问的最终正文（含动态后缀）。省略时用 question.content。
+   * 分开传是因为「发出去的」和「存下来的」必须是两份东西。
+   */
+  questionText?: string,
   keepRounds?: number
 ): MessageParam[] => {
   const messages: MessageParam[] = []
-  let previousReminder: string | undefined
-  const appendReminder = (reminder: string | undefined) => {
-    // 仅在当前分支首次出现或内容变化时插入快照；缺少快照的消息保持原有内容。
-    if (reminder && reminder !== previousReminder) {
-      messages.push({ role: 'latest_reminder', content: reminder })
-      previousReminder = reminder
-    }
-  }
   // 只带最近 keepRounds 轮原文；更早的轮次不进请求。
   const allRounds = getContextRounds(history)
   const rounds =
@@ -333,11 +362,11 @@ export const toRequestMessages = (
     if (!user.content && toFileBlocks(user.files).length === 0) {
       continue
     }
-    appendReminder(reply.latestReminder)
-    messages.push(toUserParam(user), toAssistantParam(reply))
+    messages.push(toHistoryUserParam(user, reply), toAssistantParam(reply))
   }
-  appendReminder(latestReminder)
-  messages.push(toUserParam(question))
+  messages.push(
+    toUserParam(questionText === undefined ? question : { ...question, content: questionText })
+  )
   if (prefix?.prefix) {
     const assistant = toAssistantParam(prefix, true, thinking)
     // 没有非空白正文或有效思考时直接重发原问题，避免服务端拒绝空 Prefill。

@@ -13,19 +13,25 @@ import styles from './StoryLibrary.module.css'
 /**
  * 系统提示编辑面板。
  *
- * 三档段落各有各的编辑方式：
+ * 段落分两类，这一点在界面上必须说清楚，因为它决定了内容去哪：
+ * - 静态段进 System，能吃到前缀缓存，改一次之后长期稳定；
+ * - 动态段每轮注入到本条 user 消息的后缀里，不进 System、也不写进历史。
+ *
+ * 三档编辑方式：
  * - manual（身份与总则）：弹窗直接改 content；
  * - auto（世界边界等）：弹窗里写的是 override，写满就压过模块生成的内容，清空就恢复自动；
  * - fixed（输出协议）：前端要靠这些标记解析，点了只提示，不给改。
  *
- * 列表右侧的字数按「生效文本」算，所以有 override 时显示的是 override 的长度，
- * 和底部完整预览里看到的应当是同一份东西。
+ * 动态段（事件与时钟、长期记忆）同样可覆写，但方向相反：
+ * 覆写会**替换掉模块生成的动态内容**，等于让这一块不再随剧情自动更新。
+ * 所以那一栏的提示语必须点明代价，不能让人以为「改了更保险」。
  */
 
 const MODE_LABEL: Record<PromptSection['mode'], string> = {
   fixed: '固定',
   auto: '自动',
   manual: '手写',
+  dynamic: '动态',
 }
 
 type SectionPatch = Partial<Pick<PromptSection, 'content' | 'override' | 'enabled'>>
@@ -45,11 +51,12 @@ const SectionEditor = ({
   onSave: (patch: SectionPatch) => void
   onClose: () => void
 }) => {
-  const isAuto = section.mode === 'auto'
+  // auto 与 dynamic 段编辑的都是「覆写」，区别只在覆写盖掉的东西是什么
+  const isOverride = section.mode === 'auto' || section.mode === 'dynamic'
   // 同一时间只会挂一个编辑弹窗，但 id 仍走 useId，免得和页面上别的控件撞名
   const draftId = useId()
-  // auto 段编辑的是覆写，初值取已有的覆写；manual 段编辑的是正文本身
-  const [draft, setDraft] = useState(isAuto ? section.override : section.content)
+  // 覆写段编辑的是 override，初值取已有的覆写；manual 段编辑的是正文本身
+  const [draft, setDraft] = useState(isOverride ? section.override : section.content)
   const length = draft.trim().length
 
   /**
@@ -61,7 +68,7 @@ const SectionEditor = ({
    */
   const save = () => {
     const blank = draft.trim() === ''
-    if (isAuto) {
+    if (isOverride) {
       // 清空即恢复自动生成：把 override 去掉，而不是留一个空串占位
       onSave({ override: blank ? undefined : draft })
     } else {
@@ -72,7 +79,7 @@ const SectionEditor = ({
 
   const footer = (
     <>
-      {isAuto && section.overridden ? (
+      {isOverride && section.overridden ? (
         <Button
           variant="outlined"
           onClick={() => {
@@ -99,7 +106,12 @@ const SectionEditor = ({
       onClose={onClose}
       footer={footer}
     >
-      {isAuto ? (
+      {section.mode === 'dynamic' ? (
+        <p className={styles.sectionDesc}>
+          这一段每轮都会变，注入在本条玩家消息的后缀里，不进系统提示——这样历史前缀才稳得住。
+          填了覆写就会整段替换它，等于这一块不再随剧情自动更新；留空保存即恢复自动生成。
+        </p>
+      ) : isOverride ? (
         <p className={styles.sectionDesc}>
           输入以覆写自动生成的内容。留空保存即恢复自动生成——这一段的正文由对应的设定模块拼出来，
           改设定比改这里更省事。
@@ -110,7 +122,7 @@ const SectionEditor = ({
         </p>
       )}
 
-      {isAuto ? (
+      {isOverride ? (
         <div className={styles.promptGenBox}>
           <div className={styles.fieldLabel}>
             <span>当前自动生成的内容</span>
@@ -126,7 +138,7 @@ const SectionEditor = ({
 
       <div className={styles.field}>
         <label className={styles.fieldLabel} htmlFor={draftId}>
-          {isAuto ? '覆写内容' : '正文'}
+          {isOverride ? '覆写内容' : '正文'}
           <span className={styles.fieldCount}>{length} 字</span>
         </label>
         <textarea
@@ -135,7 +147,7 @@ const SectionEditor = ({
           value={draft}
           rows={12}
           placeholder={
-            isAuto
+            isOverride
               ? '留空即恢复自动生成；写了内容就整段替换掉自动生成的部分'
               : '用你自己的话写这一段，说清模型该做什么、不该做什么'
           }
@@ -159,6 +171,7 @@ export const PromptEditor = ({
   const editing = sections.find((section) => section.id === editingId)
   const total = buildSystemPrompt(card).length
   const over = total > card.prompt.budget
+  const dynamicCount = sections.filter((section) => !section.static).length
 
   const patchSection = (id: string, patch: SectionPatch) => {
     onChange((current) => ({
@@ -205,6 +218,11 @@ export const PromptEditor = ({
         每轮请求都会带上这段内容。开关控制单个段落是否参与拼装，点段名可以改内容；
         自动段写了覆写就整段替换，协议段是前端解析用的，不可修改。
       </p>
+      <p className={styles.sectionDesc}>
+        标「动态」的段落不进系统提示，而是每轮注入到本条玩家消息的后缀里。
+        这样系统提示加上历史对话这段前缀逐字节不变，接口的前缀缓存就能每轮命中，
+        只有最新一条消息全价计费。上面的字数只统计进系统提示的部分，不含这 {dynamicCount} 段。
+      </p>
       <div className={over ? styles.overBudget : styles.budget}>
         {total} / {card.prompt.budget} 字{over ? '（超出预算，会挤占对话历史的空间）' : ''}
       </div>
@@ -238,7 +256,8 @@ export const PromptEditor = ({
       {showAll ? (
         <>
           <p className={styles.sectionDesc}>
-            下面是全部段落按当前开关与覆写拼出来的最终结果，就是每轮请求里的系统提示。
+            下面是静态段落按当前开关与覆写拼出来的系统提示——它会原样作为请求的 system 字段发出去。
+            动态段不在这里，它们在每条玩家消息的末尾。
           </p>
           <pre className={styles.promptPreview}>{buildSystemPrompt(card)}</pre>
         </>

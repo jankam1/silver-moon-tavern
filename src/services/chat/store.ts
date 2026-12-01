@@ -24,7 +24,7 @@ import {
 import { createLatestReminder } from './latestReminder.js'
 import { cacheStoryCard, getCachedStoryCard, loadStoryCardIntoCache } from '../story/cache.js'
 import { buildSystemPrompt } from '../story/prompt.js'
-import { createStoryReminder } from '../story/reminder.js'
+import { buildRequestMessages } from '../story/requestLayout.js'
 import { STORY_SCHEMA_VERSION } from '../story/types.js'
 import { CheckScanner, firstMarkerIndex, parseCheck } from '../story/check.js'
 import { beginTrace, reportPending, type TraceHandle } from '../story/debugTrace.js'
@@ -62,11 +62,18 @@ import { getActiveProvider } from '../settings.js'
 import { toMessageEvents } from '../llm/stream-adapter.js'
 import type { StoryCard } from '../story/types.js'
 import {
+  cacheHitRate,
+  emptyCacheStats,
+  formatCacheLog,
+  mergeUsage,
+  readUsageSample,
+  type CacheStats,
+} from './cacheStats.js'
+import {
   applyEvent,
   canContinueReply,
   getContextRounds,
   settleReply,
-  toRequestMessages,
 } from './reply.js'
 import {
   toSessionSummary,
@@ -1054,6 +1061,50 @@ export const resetCompressedRounds = (sessionId: string) => {
 }
 
 /**
+ * 每个会话的缓存统计；只放内存。
+ *
+ * 刷新页面就重置是可接受的代价——它是观测指标，不是业务状态，
+ * 写库反而多一个要维护的东西。
+ */
+const cacheStatsOf = new Map<string, CacheStats>()
+
+/** 仅供验证：读某个会话的累计统计。 */
+export const getCacheStats = (sessionId: string): CacheStats =>
+  cacheStatsOf.get(sessionId) ?? emptyCacheStats()
+
+/**
+ * 记下本轮用量并打一行日志。
+ *
+ * 只在开发模式打日志：生产环境不该往控制台吐每轮的 token 明细。
+ * 命中率低于 HEALTHY_RATE 时会多打一句提示——那说明前缀没稳住，
+ * 该去比对连续两轮请求体里 messages 的前半段了。
+ *
+ * 返回本轮统计，调用方可以顺手喂给调试面板。
+ */
+const noteCacheUsage = (
+  sessionId: string,
+  usage: AssistantMessage['usage']
+): { hit: number; miss: number; rate: number | null; cumulative: number | null } | null => {
+  if (!usage) {
+    return null
+  }
+  const sample = readUsageSample(usage)
+  const stats = mergeUsage(getCacheStats(sessionId), sample)
+  cacheStatsOf.set(sessionId, stats)
+  const summary = {
+    hit: sample.hit,
+    miss: sample.miss,
+    rate: cacheHitRate(sample),
+    cumulative: stats.rate,
+  }
+  if (process.env.NODE_ENV !== 'production') {
+    // eslint-disable-next-line no-console
+    console.info(formatCacheLog(stats, sample))
+  }
+  return summary
+}
+
+/**
  * 静默地把被挤出上下文的那段历史压成摘要。
  *
  * 触发条件同时满足才跑：
@@ -1431,66 +1482,32 @@ export const createStorySession = (cardId: string): string | null => {
  *
  * provider 抽象层刻意不支持文件块与服务端工具块（那是 Anthropic 专有的），
  * 走 provider 路径时附件不进入请求；需要附件与联网请切到 Anthropic 兼容 provider。
- */
-/**
- * 把会话层的 MessageParam 压成 provider 需要的纯文本消息。
  *
- * 关键点：本轮提醒必须出现在本次请求里。
- *
- * Anthropic 协议有 latest_reminder 这个专用通道，且只在内容变化时插入
- * （见 reply.ts 的 appendReminder）。OpenAI 协议没有这个通道，如果照搬
- * 「只在变化时插入」的规则，判定提醒、场景提醒这类每轮都该出现的提示
- * 会在第二轮起被吞掉——而它们恰恰是最需要在最近位置出现的东西。
- *
- * 所以这里走 provider 路径时，本轮提醒无条件附在最后一条 user 消息末尾。
+ * 这里不再做「把本轮提醒并进 user 消息」那件事：
+ * 动态内容已经在 composeTurn 里就位，messages 里最后一条 user 就是最终要发的文本。
+ * 再补一次只会重复，而且会让两条路径（provider / 直连）发出的字节不一样——
+ * 前缀缓存要求两边都逐字节稳定，不能各拼一套。
  */
 const toProviderMessages = (
-  messages: MessageParam[],
-  currentReminder?: string
+  messages: MessageParam[]
 ): { role: 'user' | 'assistant'; content: string }[] => {
   const out: { role: 'user' | 'assistant'; content: string }[] = []
-  // latest_reminder 是 Anthropic 专有的注入通道，OpenAI 协议没有对应位置，
-  // 这里把它并进下一条 user 消息的开头，保留信息但不破坏协议。
-  let pendingReminder = ''
   for (const message of messages) {
+    // latest_reminder 是 Anthropic 专有的注入通道。改造后会话层不再产生它，
+    // 但旧数据/旧调用方可能还带着，这里仍然并进下一条 user，
+    // 保持「信息不丢」而不破坏协议。
+    if (message.role === 'latest_reminder') {
+      const last = out.at(-1)
+      if (last?.role === 'user') {
+        last.content = `${last.content}\n\n${message.content}`
+      }
+      continue
+    }
     const text =
       typeof message.content === 'string'
         ? message.content
         : message.content.map((block) => (block.type === 'text' ? block.text : '')).join('')
-    if (message.role === 'latest_reminder') {
-      pendingReminder = text
-      continue
-    }
-    if (pendingReminder && message.role === 'user') {
-      // 玩家输入在前、状态在后：模型最后读到的是提醒，不是一大坨数据
-      out.push({ role: 'user', content: `${text}\n\n【当前状态】${pendingReminder}` })
-      pendingReminder = ''
-      continue
-    }
     out.push({ role: message.role, content: text })
-  }
-  // 末尾残留的提醒（本轮提问之后才有状态变化）并进最后一条 user
-  if (pendingReminder) {
-    const last = out.at(-1)
-    if (last?.role === 'user') {
-      last.content = `【当前状态】${pendingReminder}\n\n${last.content}`
-    }
-  }
-  // 本轮提醒无条件附在最后一条 user 末尾。
-  //
-  // 顺序讲究：玩家的话在前，状态与提醒在后。
-  // 反过来（状态在前）时，模型看到的「最近一句」是一大坨状态数据，
-  // 玩家真正的行动被推到很远，判定意愿会明显下降——实测 10 轮 0 次。
-  if (currentReminder) {
-    // 从后往前找最后一条 user：out 末尾可能是 assistant（续写场景）
-    for (let i = out.length - 1; i >= 0; i--) {
-      if (out[i].role === 'user') {
-        if (!out[i].content.includes(currentReminder)) {
-          out[i].content = `${out[i].content}\n\n【当前状态】${currentReminder}`
-        }
-        break
-      }
-    }
   }
   return out
 }
@@ -1609,6 +1626,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   // 调试面板的数据源：只记录观察值，不参与控制流（生产构建下是空壳）
   let trace: TraceHandle = {
     request: () => {},
+    cache: () => {},
     delta: () => {},
     marker: () => {},
     abort: () => {},
@@ -1697,11 +1715,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           }
         }
         const filledNotice = filledClockNotices.get(sessionId) ?? ''
-        // 把本轮玩家输入传进去：世界书要按关键词命中、态度要按在场角色渲染
-        const storyReminder = card
-          ? createStoryReminder(card, baseReminder, prepared.question?.content ?? '')
-          : baseReminder
-        // 前端启发式：只在 reminder 末尾追加一句提醒，不替模型判定
+        // 前端启发式：只在动态后缀末尾追加一句提醒，不替模型判定
         const checkHint = card && prepared.question
           ? buildCheckHint(prepared.question.content)
           : ''
@@ -1725,8 +1739,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         if (card) {
           sceneSnapshots.set(sessionId, snapshotScene(card.state.live))
         }
-        // attitudeHint 放最前：模型读到的是「最近一条 user」的末尾，
-        // 几条提示叠在一起时，越靠前越容易被忽略的是中间那些，
+        // attitudeHint 放最前：几条提示叠在一起时，中间那些最容易被忽略，
         // 所以把最需要它执行的那条顶到最前。
         const notices = joinHints([
           attitudeHint,
@@ -1735,32 +1748,46 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           checkHint,
           sceneHint,
         ])
-        const latestReminder = prepared.prefix
-          ? prepared.prefix.latestReminder
-          : notices
-            ? `${storyReminder}\n${notices}`
-            : storyReminder
         // 注入一次后清掉，避免每轮都重复提示
         if (filledNotice) {
           filledClockNotices.delete(sessionId)
         }
-        reply = { ...reply, latestReminder }
-        updateReply(sessionId, reply)
-        persist(sessionId)
-        const messages = toRequestMessages(
-          prepared.history,
-          prepared.question,
-          prepared.prefix,
-          initial.thinking ?? false,
-          latestReminder,
+        // 组装本轮请求：动态数据只进最后一条 user，历史保持纯对话。
+        // 具体规则集中在 buildRequestMessages，这里不重复一遍。
+        const messages = buildRequestMessages({
+          history: prepared.history,
+          question: prepared.question,
+          card,
+          prefix: prepared.prefix,
+          thinking: initial.thinking ?? false,
+          env: baseReminder,
+          trigger: notices,
           // 绑定故事卡时才裁剪：普通聊天没有摘要机制兜底，
           // 截断会让它「忘记」用户前面说过的话。
-          card ? KEEP_ROUNDS : undefined
-        )
+          keepRounds: card ? KEEP_ROUNDS : undefined,
+        })
+        /**
+         * 记下本轮「user 实际发出去的正文」，挂在回复上。
+         *
+         * 用途只有一个：下一轮组装时，把历史里那条 user 还原成当初发出的字节。
+         * 历史存储仍然只存玩家原文，这份快照是发送侧的还原依据——
+         * 两件事分开，存储干净，前缀才稳得住。
+         *
+         * 续写不覆盖它：续写要复原的正是上一次提交的那份文本，
+         * 此时 messages 末尾是 assistant，本来也取不到 user。
+         */
+        if (prepared.prefix === undefined) {
+          const sentLast = messages.at(-1)
+          if (sentLast?.role === 'user' && typeof sentLast.content === 'string') {
+            reply = { ...reply, latestReminder: sentLast.content }
+            updateReply(sessionId, reply)
+            persist(sessionId)
+          }
+        }
         // 走 provider 抽象层：默认是 OpenAI 兼容协议，也支持 Anthropic 兼容
         const provider = getActiveProvider()
         const systemPrompt = card ? buildSystemPrompt(card) : SYSTEM_PROMPT
-        const providerMessages = toProviderMessages(messages, latestReminder)
+        const providerMessages = toProviderMessages(messages)
         const events = provider
           ? toMessageEvents(
               createClient(provider).chat(
@@ -1789,21 +1816,22 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             )
         // 把「实际发出去的东西」记进调试面板：走 provider 时记 providerMessages，
         // 否则记会话层的 messages（两者字段结构不同，面板里能直接看出走的是哪条路）
+        const tracedMessages: { role: string; content: string }[] = provider
+          ? providerMessages.map((message) => ({ role: message.role, content: message.content }))
+          : messages.map((message) => ({
+              role: message.role,
+              content:
+                typeof message.content === 'string'
+                  ? message.content
+                  : message.content
+                      .map((block) => (block.type === 'text' ? block.text : `[${block.type}]`))
+                      .join(''),
+            }))
         trace.request({
           system: systemPrompt,
           providerKind: provider ? provider.kind : 'fallback(anthropic)',
           providerModel: provider ? provider.model : (initial.model ?? MODEL),
-          messages: provider
-            ? providerMessages.map((message) => ({ role: message.role, content: message.content }))
-            : messages.map((message) => ({
-                role: message.role,
-                content:
-                  typeof message.content === 'string'
-                    ? message.content
-                    : message.content
-                        .map((block) => (block.type === 'text' ? block.text : `[${block.type}]`))
-                        .join(''),
-              })),
+          messages: tracedMessages,
         })
         const blockIndexes = new Map<number, number>()
         // 只在绑定故事卡时检测判定标记
@@ -1867,6 +1895,13 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         reply = settleReply(reply, 'done', Date.now())
         trace.finish('done')
+        // 缓存命中率观测：只读 usage，不参与任何控制流。
+        // 放在 done 之后是因为 usage 是 message_delta 里累计下发的，
+        // 到这里才算完整。
+        const cacheSummary = noteCacheUsage(sessionId, reply.usage)
+        if (cacheSummary) {
+          trace.cache(cacheSummary)
+        }
         // 正常结束后处理 [[state]] / [[clock]]：把标记从正文里摘掉，
         // 数值落到卡片并写库。
         //

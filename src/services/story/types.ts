@@ -384,20 +384,32 @@ export type NarrativeModule = {
 
 // ---------------------------------------------------------------- 系统提示
 
-/** fixed 不可编辑不可关；auto 从模块生成；manual 由用户自己写。 */
-export type PromptSectionMode = 'fixed' | 'auto' | 'manual'
+/**
+ * 段落的三种（严格说是四种）归属。
+ *
+ * 这个字段决定的不只是「能不能改」，还决定「拼到哪个位置」——
+ * 前缀缓存按精确字节匹配，System 里混进一个每轮都变的数字，
+ * 后面所有历史对话就全部重新计费。所以动态与静态必须在数据上分开：
+ *
+ * - fixed：前端解析用的协议段，不可改、不可关，进 System；
+ * - auto：从设定模块生成、用户可覆写，进 System。只有真正静态的模块能挂这个；
+ * - manual：用户手写，进 System；
+ * - dynamic：每轮都会变的状态（数值、时钟进度、记忆摘要），注入到本轮 User 的后缀里，
+ *   **绝不进 System，也绝不写进历史**。
+ */
+export type PromptSectionMode = 'fixed' | 'auto' | 'manual' | 'dynamic'
 
-/** auto 段的内容来源。 */
+/** auto / dynamic 段的内容来源。 */
 export type PromptSectionSource = 'world' | 'rules' | 'cast' | 'events' | 'state' | 'narrative'
 
-/** 系统提示的一段；七段拼起来就是每轮请求的 system 字段。 */
+/** 系统提示的一段；静态段拼成 system 字段，dynamic 段注入本轮 user 后缀。 */
 export type PromptSection = {
   id: string
   title: string
   mode: PromptSectionMode
   /** false 时整段不参与拼装。 */
   enabled: boolean
-  /** 仅 auto 段有值。 */
+  /** 仅 auto / dynamic 段有值。 */
   source?: PromptSectionSource
   /** 当前生效文本；auto 段由拼装器刷新，manual 段是用户正文。 */
   content: string
