@@ -18,6 +18,41 @@
   height: 34px;
 }
 
+/*
+ * 搜索阶段的状态行。
+ *
+ * 位置刻意与「正在思考」一致：都在气泡最上方、高度相同。
+ * 搜索是这一轮的第一个阶段，结束后自然过渡到思考/正文，
+ * 玩家视线不用跳，输入框那边也不会因为状态变化而被挤动。
+ */
+.searching {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 14px;
+  line-height: 22px;
+  user-select: none;
+
+  > svg {
+    flex-shrink: 0;
+    animation: searching-spin 1s linear infinite;
+  }
+}
+
+@keyframes searching-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .searching > svg {
+    animation: none;
+  }
+}
+
 .waitingDot {
   width: 6px;
   height: 6px;

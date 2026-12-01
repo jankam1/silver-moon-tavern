@@ -138,7 +138,7 @@ export const en = {
   searchNoKey: 'Add a {provider} API key in Settings first',
   searchFailed: 'Search failed, fell back to a normal reply',
   searchFailedReason: 'Search failed ({reason}), fell back to a normal reply',
-  searchSearching: 'Searching…',
+  searchInProgress: 'Searching the web…',
   historyImport: 'Import chat history',
   historyImportConfirm: 'Import',
   historyImportConfirmTitle: 'Import chat history?',

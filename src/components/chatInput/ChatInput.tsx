@@ -2,7 +2,6 @@ import clsx from 'clsx'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import {
   IconGlobeLanguageOutline14,
-  IconLoadingOutline16,
   IconPaperclipOutline16,
   IconSendOutline16,
   IconStopFill16,
@@ -88,9 +87,6 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
       setSearch(false)
     }
   }, [searchDisabled, search])
-  const searching = useChatStore(
-    (state) => sessionId !== null && state.searching[sessionId] === true
-  )
   const fileInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const togglesRef = useRef<HTMLDivElement>(null)
@@ -199,10 +195,8 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     if (!ensureApiKey() || !sendMessage(sessionId)) {
       return
     }
-    // 发送成功后关掉搜索：它是「下一句要联网」的一次性授权，不是常驻开关
-    if (wantsSearch) {
-      setSearch(false)
-    }
+    // 搜索开关是**配置**，不是「只对下一句生效」的一次性授权：
+    // 发送后保持不变，和深度思考一样，直到玩家自己关掉。
     stopReadAloud()
     if (isMobile) {
       textareaRef.current?.blur()
@@ -259,15 +253,10 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
         </div>
       </div>
       <div className={styles.functionRow}>
-        {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方 */}
+        {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方。
+            这里只有配置态：执行状态（正在搜索网页…）归对话气泡，
+            放进输入区会挤动布局，也会让人误以为按钮本身在执行。 */}
         <div ref={togglesRef} className={styles.toggles}>
-          {/* 搜索中：占位提示，让玩家知道在等什么，而不是以为卡住了 */}
-          {searching ? (
-            <span className={styles.searchingHint}>
-              <IconLoadingOutline16 />
-              <span>{t('searchSearching')}</span>
-            </span>
-          ) : null}
           <Tooltip
             content={
               // 开搜索时，思考开关的含义变了：它从「想深一点」变成

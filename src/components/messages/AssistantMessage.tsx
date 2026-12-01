@@ -1,10 +1,14 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
 import { memo } from 'react'
-import { IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
+import {
+  IconLoadingOutline16,
+  IconRefreshOutline16,
+  IconWarningOutline16,
+} from '../base/icons.js'
 import { describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
-import { continueReply, regenerateReply } from '../../services/chat/store.js'
+import { continueReply, regenerateReply, useChatStore } from '../../services/chat/store.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
 import { openSettings } from '../settings/settingsDialogState.js'
@@ -46,6 +50,18 @@ export const AssistantMessage = memo(function AssistantMessage({
   const t = useTranslate()
   const view = useReplyView(message, streaming)
   const panelEntry = useSearchPanel((state) => state.entry)
+  /**
+   * 本轮是否正在联网搜索。
+   *
+   * 搜索是这一轮请求的一个阶段，所以只认「最后一条 + 正在流式」的回复：
+   * 历史消息不该再显示任何进行中的提示。
+   *
+   * 状态来自 store 的 searching，而不是 input 那边——输入框只负责配置，
+   * 执行过程显示在对话流里，和「正在思考」同一个位置。
+   */
+  const searching = useChatStore(
+    (state) => streaming && isLast && state.searching[sessionId] === true
+  )
   const notice = streaming ? null : describeReply(message)
   // 安全拒绝：已下发的思考与正文按协议丢弃，只显示模板答复。
   const refused = message.stopReason === 'refusal'
@@ -54,11 +70,11 @@ export const AssistantMessage = memo(function AssistantMessage({
     .filter(Boolean)
     .join('\n\n')
   const copyText = responseText || notice?.text
-  const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking
+  const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking && !searching
   const summaryEntry = `${message.id}-summary`
   return (
     <div className={styles.message}>
-      {refused ? null : (
+      {refused || searching ? null : (
         <ReplyArea
           message={message}
           view={view}
@@ -66,6 +82,13 @@ export const AssistantMessage = memo(function AssistantMessage({
           hasResponse={!!responseText}
         />
       )}
+      {/* 搜索阶段：气泡最上方先给一行状态，模型开始输出后由思考/正文接管 */}
+      {searching ? (
+        <div className={styles.searching} role="status">
+          <IconLoadingOutline16 />
+          <span>{t('searchInProgress')}</span>
+        </div>
+      ) : null}
       {answer ? (
         <Markdown
           className="ds-assistant-message-main-content"
