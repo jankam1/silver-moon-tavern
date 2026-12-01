@@ -1,4 +1,9 @@
-import { DEFAULT_PROMPTS, INTERACTION_OPTIONS_RULE, type PromptMode } from '../prompts/defaultPrompts.js'
+import {
+  DEFAULT_PROMPTS,
+  EMOJI_STYLE_RULE,
+  INTERACTION_OPTIONS_RULE,
+  type PromptMode,
+} from '../prompts/defaultPrompts.js'
 import { CLOCK_ADVANCE_RULE, WHEN_TO_CHECK } from './defaults.js'
 import type { Character, PromptSection, StoryCard } from './types.js'
 
@@ -490,6 +495,8 @@ export const buildCardPrompt = (card: StoryCard): string => {
    * 这里追加则对所有卡立即生效，且同一张卡每次拼出的字节完全一致。
    */
   parts.push(INTERACTION_OPTIONS_RULE)
+  // Emoji 点缀规则同样对所有卡生效：它是全局的文体约束，跟具体卡片无关
+  parts.push(EMOJI_STYLE_RULE)
   return parts.join('\n\n')
 }
 

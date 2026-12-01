@@ -487,6 +487,31 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
     !buildSystemPrompt({ mode: 'chat', custom }).includes('[选项1]')
   )
 
+  // ---------- Emoji 点缀规则 ----------
+  check(
+    'Emoji 规则：文字游戏模板带约束',
+    DEFAULT_PROMPTS.tavern.includes('Emoji 点缀规则') &&
+      DEFAULT_PROMPTS.tavern.includes('不超过 3 个')
+  )
+  check(
+    'Emoji 规则：聊天模板同样带约束',
+    DEFAULT_PROMPTS.chat.includes('Emoji 点缀规则') &&
+      DEFAULT_PROMPTS.chat.includes('不超过 3 个')
+  )
+  check(
+    'Emoji 规则：卡片 System 也带（对所有已建卡生效）',
+    buildCardPrompt(card).includes('Emoji 点缀规则')
+  )
+  check(
+    'Emoji 规则：规则里同时给出允许与禁止两面',
+    DEFAULT_PROMPTS.chat.includes('允许使用的场景') &&
+      DEFAULT_PROMPTS.chat.includes('禁止出现的场景')
+  )
+  check(
+    'Emoji 规则：两次拼装逐字节一致',
+    buildCardPrompt(card) === buildCardPrompt({ ...card })
+  )
+
   // ---------- 老用户迁移 ----------
   check('迁移：没有记录时默认 tavern（升级前跑的就是跑团）', resolveInitialPromptMode(null) === 'tavern')
   check('迁移：记录 chat 时用 chat', resolveInitialPromptMode('chat') === 'chat')
