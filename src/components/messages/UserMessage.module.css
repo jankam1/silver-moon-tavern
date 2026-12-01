@@ -66,6 +66,37 @@
   }
 }
 
+/* 移动端：用户消息的操作按钮同样放大到 44x44 热区，图标尺寸不变 */
+@media not all and (min-width: 768px) {
+  .container {
+    padding-bottom: 12px;
+  }
+
+  /* 气泡多给文字空间：右侧留白从 88px 收到 28px */
+  .bubble {
+    max-width: calc(100% - 24px);
+    font-size: 16px;
+    line-height: 26px;
+  }
+
+  .bottom {
+    gap: 2px;
+    height: auto;
+  }
+
+  .actions {
+    gap: 2px;
+    opacity: 1;
+
+    > button,
+    > span > button {
+      width: 44px;
+      height: 44px;
+      margin: -8px;
+    }
+  }
+}
+
 .alwaysShow {
   opacity: 1;
 }

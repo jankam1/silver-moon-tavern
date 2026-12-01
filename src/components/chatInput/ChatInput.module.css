@@ -216,7 +216,9 @@
 .mirror {
   visibility: hidden;
   pointer-events: none;
-  max-height: 336px;
+  /* 输入框最多长到 150px，再长就内部滚动——
+     手机上无限长高会把对话区挤没，键盘一弹就看不到消息了 */
+  max-height: 150px;
 }
 
 @media not all and (min-width: 768px) {
@@ -241,6 +243,8 @@
   gap: 8px;
   margin-top: 4px;
   padding: 12px;
+  /* 极窄屏放不下时允许换行，而不是被挤压变形或溢出边界 */
+  flex-wrap: wrap;
 }
 
 .toggles {
@@ -348,5 +352,51 @@
   &.disabled {
     opacity: 0.4;
     cursor: not-allowed;
+  }
+}
+
+/* ---------- 移动端 ---------- */
+
+/*
+ * 手机上的输入区。
+ *
+ * 底部安全区由外层容器负责（SessionView 的 inputContainer / Welcome 的
+ * welcome 块各自带 env(safe-area-inset-bottom)），这里再补会变成双倍留白。
+ *
+ * 这里只管三件事：
+ * 1. 两个开关收窄、允许换行，窄屏（iPhone SE）也不会溢出；
+ * 2. 右侧那排按钮放大到 40，拇指够得准；
+ * 3. 间距收紧，给正文多留一行。
+ */
+@media not all and (min-width: 768px) {
+  .functionRow {
+    gap: 6px;
+    padding: 8px 10px;
+  }
+
+  .toggles {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .toggle {
+    gap: 3px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  .sendButton {
+    width: 40px;
+    height: 40px;
+    margin-left: 2px;
+  }
+
+  .right {
+    gap: 2px;
+  }
+
+  .right > button {
+    width: 40px;
+    height: 40px;
   }
 }

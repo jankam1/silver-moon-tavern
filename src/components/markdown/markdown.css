@@ -3,6 +3,21 @@
   color: var(--dsw-alias-label-primary);
 }
 
+/*
+ * 移动端正文字号与行高。
+ *
+ * 桌面 16px/28px 行距偏松，一行字撑得很开；手机上要的是「一屏能看到
+ * 更多行、又不挤」。15.5px/1.72 ≈ 27px 是移动阅读的常用档位，
+ * 长时间看不累眼。用 rem 无关的 px 是为了不受浏览器字号缩放影响 ——
+ * 正文定死才稳，标题另说。
+ */
+@media not all and (min-width: 768px) {
+  .ds-markdown {
+    font-size: 15.5px;
+    line-height: 1.72;
+  }
+}
+
 .ds-markdown strong {
   font-weight: 600;
 }

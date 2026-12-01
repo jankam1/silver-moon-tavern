@@ -1,3 +1,10 @@
+/**
+ * MessageList 的列宽与内边距。
+ *
+ * 手机上左右各留 12px：窄屏每一个像素都该给正文。
+ * 注意顺序——媒体查询必须放在基础声明之后，
+ * 否则同优先级下会被后面的基础值覆盖（踩过一次）。
+ */
 .container {
   flex: 1;
   min-height: 0;
@@ -10,6 +17,13 @@
 
 .scroll {
   display: contents;
+}
+
+.column {
+  width: calc(var(--message-list-max-width) - 2 * var(--message-list-padding-horizontal));
+  max-width: calc(100% - 40px);
+  margin: 0 auto;
+  padding-bottom: 24px;
 }
 
 @media not all and (min-width: 768px) {
@@ -27,11 +41,9 @@
     overscroll-behavior-y: contain;
     scrollbar-color: var(--scroll-color) transparent;
   }
-}
 
-.column {
-  width: calc(var(--message-list-max-width) - 2 * var(--message-list-padding-horizontal));
-  max-width: calc(100% - 40px);
-  margin: 0 auto;
-  padding-bottom: 24px;
+  .column {
+    max-width: calc(100% - 24px);
+    padding-bottom: 16px;
+  }
 }

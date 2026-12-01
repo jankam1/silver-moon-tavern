@@ -612,9 +612,12 @@
     align-self: flex-end;
     width: 100%;
     max-width: none;
-    height: calc(100% - 64px);
+    height: calc(100% - 56px);
     max-height: 800px;
     border-radius: 24px 24px 0 0;
+    /* 抽屉顶部贴住刘海：标题栏与关闭按钮要落在可点区域里 */
+    padding-top: max(19px, env(safe-area-inset-top));
+    padding-bottom: max(22px, env(safe-area-inset-bottom));
   }
 
   .dialogMain {

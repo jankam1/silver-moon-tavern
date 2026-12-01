@@ -66,3 +66,24 @@
   gap: 8px;
   margin-top: 20px;
 }
+
+/*
+ * 移动端：关闭按钮热区放大到 44x44。
+ *
+ * 图标视觉尺寸不变，靠负 margin 把多出来的一圈吃掉，
+ * 所以面板内边距不会被撑开。顶部安全区在 Settings 的抽屉里单独处理，
+ * 这里不碰 padding，避免和具体面板的 padding 打架。
+ */
+@media not all and (min-width: 768px) {
+  .close {
+    flex-shrink: 0;
+    width: 44px;
+    height: 44px;
+    margin: -8px -10px -8px 0;
+
+    svg {
+      width: 16px;
+      height: 16px;
+    }
+  }
+}

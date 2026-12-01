@@ -193,6 +193,37 @@
   transition: opacity var(--ds-transition-duration) var(--ds-ease-in-out);
 }
 
+/*
+ * 移动端：操作按钮热区放大到 44x44。
+ *
+ * 图标仍是 16px（视觉不变），靠负 margin 把多出来的 8px 分摊掉，
+ * 所以放大热区不会把整排按钮撑开、也不会产生额外空隙。
+ * 44px 是苹果 HIG / Material 的最小可点尺寸，手指按下去不容易落空。
+ */
+@media not all and (min-width: 768px) {
+  .bottom {
+    gap: 4px;
+    padding-top: 8px;
+  }
+
+  .actions {
+    gap: 2px;
+    /* 手机上不能靠 hover 才出现，否则永远看不到 */
+    opacity: 1;
+
+    > button,
+    > span > button {
+      width: 44px;
+      height: 44px;
+      margin: -8px;
+    }
+  }
+
+  .continueButton {
+    margin-left: auto;
+  }
+}
+
 .alwaysShow {
   opacity: 1;
 }
