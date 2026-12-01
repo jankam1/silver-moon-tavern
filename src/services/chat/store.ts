@@ -17,6 +17,7 @@ import {
   isClientSearchMode,
   type SearchResult,
 } from '../search/providers.js'
+import { extractTag, searchDebug } from '../search/debug.js'
 import { planRequest } from './requestPlan.js'
 import { showToast } from '../../components/base/toastState.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
@@ -346,6 +347,27 @@ export const bindChatPersistence = () => {
     document.removeEventListener('visibilitychange', onVisibilityChange)
     window.removeEventListener('pagehide', save)
   }
+}
+
+/**
+ * 取本轮 user 消息里的 <search_results> 块，只给开发日志用。
+ *
+ * 续写时 messages 末尾是 assistant，所以要从后往前找最后一条 user。
+ * 找不到就返回 null，日志里会明确写「本轮没有注入搜索块」——
+ * 那正好对应「搜索失败降级」这种情况。
+ */
+const searchBlockOf = (messages: { role: string; content: unknown }[]): string | null => {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message.role !== 'user') {
+      continue
+    }
+    if (typeof message.content !== 'string') {
+      return null
+    }
+    return extractTag(message.content, 'search_results')
+  }
+  return null
 }
 
 /**
@@ -1948,8 +1970,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           readUrlEnabled: useSettings.getState().readUrlEnabled,
         })
         // 具体规则集中在 buildRequestMessages，这里不重复一遍。
-        const messages = buildRequestMessages({
-          history: prepared.history,
+        const messages = buildRequestMessages({          history: prepared.history,
           question: prepared.question,
           card,
           prefix: prepared.prefix,
@@ -1967,6 +1988,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           // 截断会让它「忘记」用户前面说过的话。
           keepRounds: card ? KEEP_ROUNDS : undefined,
         })
+        // 链路第 4 环：模型最终看到的搜索块。
+        // 和适配器的「响应」对照，才能排除「搜到了但注入被吞掉」这种情况。
+        searchDebug('注入 prompt', searchBlockOf(messages) ?? '（本轮没有注入搜索块）')
         /**
          * 记下本轮「user 实际发出去的正文」，挂在回复上。
          *

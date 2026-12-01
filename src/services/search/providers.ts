@@ -15,6 +15,8 @@
  * 靠返回值推断会把两条路径混成一谈。
  */
 
+import { SEARCH_DEBUG, clip, searchDebug } from './debug.js'
+
 /** 统一的搜索结果。snippet 内为单行化后的摘要。 */
 export type SearchResult = {
   title: string
@@ -75,20 +77,39 @@ const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
 /**
  * 失败时的控制台日志。
  *
- * **千万别读 `process.env.SEARCH_QUIET`**：rspack 只替换 `process.env.NODE_ENV`
- * 这个字面量，浏览器里根本没有 `process` 对象。旧版写的是
- * `process.env.NODE_ENV !== 'production' && process.env.SEARCH_QUIET !== '1'`，
- * 开发构建里前半段为真、后半段求值时直接抛 ReferenceError——
- * 而 warn 恰恰在每条失败分支里被调用，于是「搜索失败」变成
- * 「整轮请求异常」，界面显示「上传失败」，连失败提示都到不了玩家眼前。
+ * **千万别读 `process.env.SEARCH_QUIET` 这类自定义字段**：rspack 只替换
+ * `process.env.NODE_ENV` 这个字面量，浏览器里根本没有 `process` 对象，
+ * 读别的字段会抛 ReferenceError——而 warn 恰恰在每条失败分支里被调用，
+ * 于是「搜索失败」变成「整轮请求异常」（上一版踩过这个坑）。
+ * 开关统一放在 debug.ts 里，那里只依赖 NODE_ENV。
  */
-const SEARCH_DEBUG = process.env.NODE_ENV !== 'production'
-
 const warn = (message: string) => {
   if (SEARCH_DEBUG) {
     // eslint-disable-next-line no-console
     console.warn('[search] ' + message)
   }
+}
+
+/**
+ * 查询里的时间线索 → 服务商的时间过滤参数。
+ *
+ * 不加过滤时搜索引擎按「相关度」排，中文时政类查询很容易命中几年前
+ * 的同名页面：玩家看到的就是「搜了，但全是旧闻」。
+ *
+ * 只在查询本身提到时间时才收紧，避免把「2024 年发生了什么」这类
+ * 正常的历史检索也限制成只看最近一周。
+ */
+export const timeFilterOf = (query: string): 'day' | 'week' | undefined => {
+  // 只有「刚刚/此刻」这种强时效词才压到 24 小时；
+  // 「今天几号」这类查询如果也按一天过滤，很容易一条都搜不到，
+  // 反而变成静默降级——宁可用一周，也不要让玩家等半天换来一句「搜索失败」。
+  if (/刚刚|此刻|just now/i.test(query)) {
+    return 'day'
+  }
+  if (/今天|今日|现在|最新|最近|本周|这周|本月|今年|today|\bnow\b|latest|recent|this (week|month)/i.test(query)) {
+    return 'week'
+  }
+  return undefined
 }
 
 /** Tavily 的响应结构（只取用得到的字段）。 */
@@ -144,7 +165,16 @@ const runHttpSearch = async (
 
   try {
     const { url, init } = buildRequest(trimmedKey, trimmedQuery, controller.signal)
+    // 链路第 1 环：发出去的到底是什么查询、什么请求体
+    searchDebug('→ 请求', {
+      label,
+      url,
+      body: typeof init.body === 'string' ? clip(init.body) : '(非文本请求体)',
+    })
     const response = await fetch(url, init)
+    // 链路第 2 环：服务商原样返回了什么（先读文本，解析失败也能看到原文）
+    const rawText = await response.text()
+    searchDebug('← 响应', { label, status: response.status, body: clip(rawText) })
     if (!response.ok) {
       // 401/403 是 Key 问题，429 是配额，都是用户该知道的
       return fail(
@@ -155,8 +185,22 @@ const runHttpSearch = async (
             : `HTTP ${response.status}`
       )
     }
-    const data: unknown = await response.json()
+    let data: unknown
+    try {
+      data = JSON.parse(rawText)
+    } catch {
+      return fail(`响应不是合法 JSON（前 80 字：${rawText.slice(0, 80)}）`)
+    }
     const usable = parse(data).slice(0, SEARCH_RESULT_LIMIT)
+    // 链路第 3 环：解析成几条、分别是什么，便于核对「旧闻」到底来自哪条
+    searchDebug(
+      '✓ 可用结果',
+      usable.map((item) => ({
+        title: item.title,
+        url: item.url,
+        snippet: item.snippet.slice(0, 100),
+      }))
+    )
     if (usable.length === 0) {
       return fail('服务商没有返回可用结果')
     }
@@ -204,6 +248,8 @@ export const createTavilyAdapter = (apiKey: string): SearchProvider => ({
             // 不是一份要生成几十秒的研究报告。
             search_depth: 'basic',
             include_answer: false,
+            // 查询里有时间线索时收紧时间窗，避免「搜了但全是旧闻」
+            ...(timeFilterOf(q) ? { time_range: timeFilterOf(q) } : {}),
           }),
           signal,
         },
@@ -242,7 +288,17 @@ export const createSerperAdapter = (apiKey: string): SearchProvider => ({
             // Serper 用小写的 x-api-key 也行，这里按官方示例写全大写
             'X-API-KEY': key,
           },
-          body: JSON.stringify({ q, num: SEARCH_RESULT_LIMIT }),
+          body: JSON.stringify({
+            q,
+            num: SEARCH_RESULT_LIMIT,
+            // 查询里有时间线索时才加 Google 的时间过滤（qdr:d / qdr:w）。
+            // 不加的话，中文时政类查询很容易命中几年前的旧页面。
+            ...(timeFilterOf(q) === 'day'
+              ? { tbs: 'qdr:d' }
+              : timeFilterOf(q) === 'week'
+                ? { tbs: 'qdr:w' }
+                : {}),
+          }),
           signal,
         },
       }),

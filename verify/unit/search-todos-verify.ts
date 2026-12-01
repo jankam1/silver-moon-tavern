@@ -28,6 +28,7 @@ import {
   createDeepSeekBuiltinAdapter,
   createNoopAdapter,
   createSearchProvider,
+  timeFilterOf,
   type SearchMode,
 } from '../../src/services/search/providers.js'
 import { createStoryCard, createRulesModule, PLAYER_ID } from '../../src/services/story/defaults.js'
@@ -100,6 +101,28 @@ const withFakeStatus = async <T,>(
 /** 拿真实 Serper 响应做夹具：拦 fetch 返回它。 */
 const withFakeResponse = async <T,>(body: unknown, run: () => Promise<T>): Promise<T> =>
   withFakeStatus(200, body, run)
+
+/** 拦 fetch 并记录请求参数；用来核对「到底发了什么」。 */
+const withCapturedRequest = async <T,>(
+  respond: unknown,
+  status: number,
+  run: () => Promise<T>
+): Promise<{ result: T; request: RequestInit | undefined }> => {
+  const original = globalThis.fetch
+  let request: RequestInit | undefined
+  globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+    request = init
+    return new Response(JSON.stringify(respond), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    })
+  }) as typeof fetch
+  try {
+    return { result: await run(), request }
+  } finally {
+    globalThis.fetch = original
+  }
+}
 
 export const runSearchTodosVerify = async (): Promise<CheckResult[]> => {
   results.length = 0
@@ -543,6 +566,41 @@ export const runSearchTodosVerify = async (): Promise<CheckResult[]> => {
     buildReplyView({ ...searchedReply, searchResults: undefined } as AssistantMessage, false)
       .searchResults.length === 0
   )
+
+  // ==================== 任务 7：搜索词与时间过滤 ====================
+  //
+  // 玩家反馈「搜出来全是几年前的旧闻」。两个可能：查询词被模板污染，
+  // 或者压根没做时间过滤。下面分别锁死。
+  check('时间过滤：今天 → week（一天窗太窄，容易搜空降级）', timeFilterOf('今天几号') === 'week')
+  check('时间过滤：刚刚 → day', timeFilterOf('刚刚发生了什么') === 'day')
+  check('时间过滤：最新 → week', timeFilterOf('2026年12月最新的新闻') === 'week')
+  check('时间过滤：无时间词 → 不过滤', timeFilterOf('深中通道') === undefined)
+
+  const searchQuery = '今天几号，百度热搜标题'
+  const serper = await withCapturedRequest({ organic: [] }, 200, () =>
+    createSerperAdapter('k').search(searchQuery)
+  )
+  const serperBody = JSON.parse(String(serper.request?.body ?? '{}')) as {
+    q?: string
+    tbs?: string
+    num?: number
+  }
+  check(
+    'Serper 请求体：q 就是玩家原话（没有被 prompt 模板污染）',
+    serperBody.q === searchQuery,
+    serperBody.q
+  )
+  check('Serper 请求体：带 tbs=qdr:w（今天的问题走一周内）', serperBody.tbs === 'qdr:w', serperBody.tbs)
+  check('Serper 请求体：num 仍是 5', serperBody.num === 5, String(serperBody.num))
+
+  const tavily = await withCapturedRequest({ results: [] }, 200, () =>
+    createTavilyAdapter('k').search('最新的新闻')
+  )
+  const tavilyBody = JSON.parse(String(tavily.request?.body ?? '{}')) as {
+    query?: string
+    time_range?: string
+  }
+  check('Tavily 请求体：带 time_range=week', tavilyBody.time_range === 'week', tavilyBody.time_range)
 
   return results
 }
