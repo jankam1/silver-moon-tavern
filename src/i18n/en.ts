@@ -35,6 +35,7 @@ export const en = {
   regenerate: 'Regenerate',
   branchFromHere: 'Start a new branch here',
   branchCreated: 'New branch started from this message',
+  branchReady: 'Caret moved here — type to start a new branch',
   continueGenerating: 'Continue',
   changeApiKey: 'Change API Key',
   topUp: 'Top up',

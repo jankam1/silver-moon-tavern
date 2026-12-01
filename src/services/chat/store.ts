@@ -733,25 +733,30 @@ export const requestInputFocus = () =>
  *
  * 树状结构已经存在（parentId + selectedChildId），所以「分支」不需要新数据结构：
  * 删掉该节点的后代即可，原路径之外的兄弟分支不受影响。
+ *
+ * 点最后一条也允许：它后面本来就没有内容可截断，但玩家的意图是
+ * 「从这条开始写新的一段」，那就只把焦点交回输入框——
+ * 给一个按不动的按钮，比什么都不做更让人困惑。
  */
 export const branchFromMessage = (sessionId: string, messageId: string): boolean => {
   if (get().importingHistory || deletingSessions.has(sessionId) || getStreamController(sessionId)) {
     return false
   }
   const session = getSession(sessionId)
-  if (!session) {
+  if (!session || !session.messages.some((message) => message.id === messageId)) {
     return false
   }
   const next = truncateAfter(session, messageId)
   if (next === session) {
-    return false
+    showToast({ key: 'branchReady' })
+  } else {
+    // 截断后原来的待判定结果已经没有意义，一并清掉，免得面板指向不存在的回复
+    pendingChecks.delete(sessionId)
+    reportPending(sessionId, false)
+    updateSession(sessionId, () => next)
+    persist(sessionId)
+    showToast({ key: 'branchCreated' })
   }
-  // 截断后原来的待判定结果已经没有意义，一并清掉，免得面板指向不存在的回复
-  pendingChecks.delete(sessionId)
-  reportPending(sessionId, false)
-  updateSession(sessionId, () => next)
-  persist(sessionId)
-  showToast({ key: 'branchCreated' })
   requestInputFocus()
   return true
 }

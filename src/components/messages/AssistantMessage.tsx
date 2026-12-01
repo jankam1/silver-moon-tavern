@@ -216,12 +216,13 @@ export const AssistantMessage = memo(function AssistantMessage({
             />
             {/* 分支放在最右：它是「从这里重新开始」的动作，和重新生成不同——
                 重新生成换的是这一条回答，分支保留这一条、砍掉它之后的历史，
-                等于把这条当成新故事线的起点 */}
+                等于把这条当成新故事线的起点。最后一条也可点：没有可截断的内容时
+                只把焦点交回输入框，而不是给一个按不动的按钮 */}
             <IconButton
               icon={<IconBranchOutline16 />}
               tooltip={t('branchFromHere')}
               tooltipPlacement="bottom"
-              disabled={busy || isLast}
+              disabled={busy}
               onClick={() => {
                 stopReadAloud()
                 branchFromMessage(sessionId, message.id)

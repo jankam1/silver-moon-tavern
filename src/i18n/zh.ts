@@ -31,6 +31,7 @@ export const zh = {
   regenerate: '重新生成',
   branchFromHere: '从这里开启新分支',
   branchCreated: '已从该节点开启新分支',
+  branchReady: '已定位到这条消息，直接输入即可开启新分支',
   continueGenerating: '继续生成',
   changeApiKey: '更换 API Key',
   topUp: '前往充值',
