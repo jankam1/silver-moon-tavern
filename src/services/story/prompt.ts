@@ -1,4 +1,4 @@
-import { DEFAULT_PROMPTS, type PromptMode } from '../prompts/defaultPrompts.js'
+import { DEFAULT_PROMPTS, INTERACTION_OPTIONS_RULE, type PromptMode } from '../prompts/defaultPrompts.js'
 import { CLOCK_ADVANCE_RULE, WHEN_TO_CHECK } from './defaults.js'
 import type { Character, PromptSection, StoryCard } from './types.js'
 
@@ -482,6 +482,14 @@ export const buildCardPrompt = (card: StoryCard): string => {
   if (card.prompt.forbidden.trim()) {
     parts.push(`【禁止事项】\n${card.prompt.forbidden.trim()}`)
   }
+  /**
+   * 交互规则固定追加在最后。
+   *
+   * 不塞进卡片的「输出协议」段：那一段是卡片创建时的快照，
+   * 改常量不会影响已经建好的卡——玩家手上那些卡永远拿不到新规则。
+   * 这里追加则对所有卡立即生效，且同一张卡每次拼出的字节完全一致。
+   */
+  parts.push(INTERACTION_OPTIONS_RULE)
   return parts.join('\n\n')
 }
 

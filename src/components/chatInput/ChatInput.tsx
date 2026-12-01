@@ -90,6 +90,14 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const togglesRef = useRef<HTMLDivElement>(null)
+  /** 分支、续写等操作结束后请求聚焦输入框；用计数器而不是布尔 */
+  const inputFocusToken = useChatStore((state) => state.inputFocusToken)
+
+  useEffect(() => {
+    if (inputFocusToken > 0) {
+      textareaRef.current?.focus({ preventScroll: true })
+    }
+  }, [inputFocusToken])
 
   useLayoutEffect(() => {
     const toggles = togglesRef.current

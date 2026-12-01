@@ -20,7 +20,13 @@ import {
 import { extractTag, searchDebug } from '../search/debug.js'
 import { planRequest } from './requestPlan.js'
 import { showToast } from '../../components/base/toastState.js'
-import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
+import {
+  appendBranch,
+  getVisibleMessages,
+  normalizeSession,
+  selectVersion,
+  truncateAfter,
+} from './branches.js'
 import * as db from './db.js'
 import {
   clearAllDrafts,
@@ -166,6 +172,13 @@ type ChatState = {
    * 而且搜索阶段还没有任何正文可显示。
    */
   searching: Record<string, true>
+  /**
+   * 请求输入框聚焦的信号。
+   *
+   * 计数器而不是布尔：分支、续写这类操作可能连续触发，
+   * 每次都该拿到一次「请聚焦」的效果；布尔值第二次就点不亮了。
+   */
+  inputFocusToken: number
 }
 
 export const useChatStore = create<ChatState>(() => ({
@@ -179,6 +192,7 @@ export const useChatStore = create<ChatState>(() => ({
   activeId: null,
   streaming: {},
   searching: {},
+  inputFocusToken: 0,
 }))
 
 const { getState: get, setState: set } = useChatStore
@@ -709,6 +723,38 @@ const removeSessionData = async (id: string): Promise<boolean> => {
 }
 
 export const stopReply = (sessionId: string) => getStreamController(sessionId)?.abort()
+
+/** 请输入框聚焦；由 ChatInput 订阅 signal 后执行。 */
+export const requestInputFocus = () =>
+  set((state) => ({ inputFocusToken: state.inputFocusToken + 1 }))
+
+/**
+ * 从某条消息处分叉：保留它，截断它之后的所有历史，然后请玩家接着写。
+ *
+ * 树状结构已经存在（parentId + selectedChildId），所以「分支」不需要新数据结构：
+ * 删掉该节点的后代即可，原路径之外的兄弟分支不受影响。
+ */
+export const branchFromMessage = (sessionId: string, messageId: string): boolean => {
+  if (get().importingHistory || deletingSessions.has(sessionId) || getStreamController(sessionId)) {
+    return false
+  }
+  const session = getSession(sessionId)
+  if (!session) {
+    return false
+  }
+  const next = truncateAfter(session, messageId)
+  if (next === session) {
+    return false
+  }
+  // 截断后原来的待判定结果已经没有意义，一并清掉，免得面板指向不存在的回复
+  pendingChecks.delete(sessionId)
+  reportPending(sessionId, false)
+  updateSession(sessionId, () => next)
+  persist(sessionId)
+  showToast({ key: 'branchCreated' })
+  requestInputFocus()
+  return true
+}
 
 /**
  * 提交指定会话的最新草稿；null 表示新建会话。

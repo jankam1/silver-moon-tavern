@@ -208,7 +208,11 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
 
   // ---------- 禁止事项 ----------
   const forbidden = { ...card, prompt: { ...card.prompt, forbidden: '不要出现现代科技。' } }
-  check('禁止事项：追加在末尾', buildCardPrompt(forbidden).trimEnd().endsWith('不要出现现代科技。'))
+  check(
+    '禁止事项：写在静态段之后（选项规则固定在最后一行）',
+    buildCardPrompt(forbidden).includes('【禁止事项】\n不要出现现代科技。') &&
+      !buildCardPrompt(forbidden).trimEnd().endsWith('不要出现现代科技。')
+  )
 
   // ---------- 预算 ----------
   check('预算：能算出字数', promptLength(card) > 0 && promptLength(card) === buildCardPrompt(card).length)
@@ -461,6 +465,26 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
   check(
     '提示词：内置模板都非空',
     DEFAULT_PROMPTS.tavern.length > 0 && DEFAULT_PROMPTS.chat.length > 0
+  )
+
+  // ---------- 交互规则（每轮必须给下一步选项） ----------
+  check(
+    '选项规则：无卡片的文字游戏模板里带强制选项',
+    DEFAULT_PROMPTS.tavern.includes('[选项1]') &&
+      DEFAULT_PROMPTS.tavern.includes('【必须给出下一步选项】')
+  )
+  check(
+    '选项规则：卡片 System 里也带（对所有已建卡立即生效）',
+    buildCardPrompt(card).includes('[选项1]') &&
+      buildCardPrompt(card).includes('【必须给出下一步选项】')
+  )
+  check(
+    '选项规则：同一张卡重复拼装仍逐字节一致',
+    buildCardPrompt(card) === buildCardPrompt({ ...card })
+  )
+  check(
+    '选项规则：聊天模式不注入跑团选项',
+    !buildSystemPrompt({ mode: 'chat', custom }).includes('[选项1]')
   )
 
   // ---------- 老用户迁移 ----------

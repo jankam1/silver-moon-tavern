@@ -29,6 +29,8 @@ export const zh = {
   send: '发送',
   editMessage: '编辑消息',
   regenerate: '重新生成',
+  branchFromHere: '从这里开启新分支',
+  branchCreated: '已从该节点开启新分支',
   continueGenerating: '继续生成',
   changeApiKey: '更换 API Key',
   topUp: '前往充值',

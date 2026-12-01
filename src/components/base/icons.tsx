@@ -242,6 +242,21 @@ export const IconPaperclipOutline16 = () => (
   </svg>
 )
 
+/** Git 分支：主线 + 一条分叉出去再汇合的分支 */
+export const IconBranchOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="4" cy="3.2" r="1.6" stroke="currentColor" strokeWidth="1.2" />
+    <circle cx="4" cy="12.8" r="1.6" stroke="currentColor" strokeWidth="1.2" />
+    <circle cx="12" cy="6.4" r="1.6" stroke="currentColor" strokeWidth="1.2" />
+    <path
+      d="M4 4.8v6.4M12 8c0 2.3-1.7 3.5-4.2 3.5H6"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+    />
+  </svg>
+)
+
 export const IconRefreshOutline16 = () => (
   <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path

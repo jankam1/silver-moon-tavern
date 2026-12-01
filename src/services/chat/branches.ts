@@ -115,3 +115,51 @@ export const selectVersion = (original: Session, messageId: string): Session => 
     ),
   }
 }
+
+/**
+ * 从指定消息处分叉：保留它及其之前的历史，删掉它之后的所有节点。
+ *
+ * 「之后」按**后代**算，不是按数组顺序：消息本就是树（parentId + selectedChildId），
+ * 当前路径之外的兄弟分支不该被误伤；但如果被截断的节点自己还有别的子分支，
+ * 那些子节点会失去父级、变成永远走不到的孤儿，所以一并清掉。
+ *
+ * 返回原对象表示没有可截断的内容（比如点的是最后一条），调用方据此跳过持久化。
+ */
+export const truncateAfter = (original: Session, messageId: string): Session => {
+  const session = normalizeSession(original)
+  if (!session.messages.some((message) => message.id === messageId)) {
+    return original
+  }
+  const children = new Map<string, string[]>()
+  for (const message of session.messages) {
+    if (!message.parentId) {
+      continue
+    }
+    const siblings = children.get(message.parentId)
+    if (siblings) {
+      siblings.push(message.id)
+    } else {
+      children.set(message.parentId, [message.id])
+    }
+  }
+  const drop = new Set<string>()
+  const collect = (id: string) => {
+    for (const child of children.get(id) ?? []) {
+      drop.add(child)
+      collect(child)
+    }
+  }
+  collect(messageId)
+  if (drop.size === 0) {
+    return original
+  }
+  return {
+    ...session,
+    messages: session.messages
+      .filter((message) => !drop.has(message.id))
+      .map((message) =>
+        message.id === messageId ? { ...message, selectedChildId: undefined } : message
+      ),
+    updatedAt: Date.now(),
+  }
+}

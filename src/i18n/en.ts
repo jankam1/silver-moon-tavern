@@ -33,6 +33,8 @@ export const en = {
   send: 'Send',
   editMessage: 'Edit message',
   regenerate: 'Regenerate',
+  branchFromHere: 'Start a new branch here',
+  branchCreated: 'New branch started from this message',
   continueGenerating: 'Continue',
   changeApiKey: 'Change API Key',
   topUp: 'Top up',

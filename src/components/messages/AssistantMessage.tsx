@@ -2,13 +2,19 @@ import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
 import { memo } from 'react'
 import {
+  IconBranchOutline16,
   IconLoadingOutline16,
   IconRefreshOutline16,
   IconWarningOutline16,
 } from '../base/icons.js'
 import { describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
-import { continueReply, regenerateReply, useChatStore } from '../../services/chat/store.js'
+import {
+  branchFromMessage,
+  continueReply,
+  regenerateReply,
+  useChatStore,
+} from '../../services/chat/store.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
 import { openSettings } from '../settings/settingsDialogState.js'
@@ -177,6 +183,19 @@ export const AssistantMessage = memo(function AssistantMessage({
               onClick={() => {
                 stopReadAloud()
                 regenerateReply(sessionId, message.id)
+              }}
+            />
+            {/* 分支放在最右：它是「从这里重新开始」的动作，和重新生成不同——
+                重新生成换的是这一条回答，分支保留这一条、砍掉它之后的历史，
+                等于把这条当成新故事线的起点 */}
+            <IconButton
+              icon={<IconBranchOutline16 />}
+              tooltip={t('branchFromHere')}
+              tooltipPlacement="bottom"
+              disabled={busy || isLast}
+              onClick={() => {
+                stopReadAloud()
+                branchFromMessage(sessionId, message.id)
               }}
             />
           </div>
