@@ -57,8 +57,8 @@ const makeCard = (): StoryCard => {
 
 /** 几条典型搜索结果。 */
 const SAMPLE_RESULTS = [
-  { title: '深中通道正式通车', url: 'https://example.com/a', content: '2024 年 6 月 30 日通车。' },
-  { title: '深中通道通行费', url: 'https://example.com/b', content: '单程 66 元。' },
+  { title: '深中通道正式通车', url: 'https://example.com/a', snippet: '2024 年 6 月 30 日通车。' },
+  { title: '深中通道通行费', url: 'https://example.com/b', snippet: '单程 66 元。' },
 ]
 
 /** 拦一次 fetch，返回执行结果与抓到的请求。 */
@@ -100,9 +100,9 @@ export const runSearchVerify = async (): Promise<CheckResult[]> => {
   check('格式：空结果返回空串', buildSearchBlock([]) === '')
   check('格式：undefined 返回空串', buildSearchBlock(undefined) === '')
 
-  const noSummary = buildSearchBlock([{ title: '只有标题', url: 'https://x.test', content: '' }])
+  const noSummary = buildSearchBlock([{ title: '只有标题', url: 'https://x.test', snippet: '' }])
   check('格式：没有摘要时不留下多余的破折号', !noSummary.includes(' - '), noSummary)
-  const noTitle = buildSearchBlock([{ title: '', url: 'https://x.test', content: '内容' }])
+  const noTitle = buildSearchBlock([{ title: '', url: 'https://x.test', snippet: '内容' }])
   check('格式：没有标题时用链接兜底', noTitle.includes('[https://x.test](https://x.test)'), noTitle)
 
   // ---------- 2. 拼装位置：worldbook 之后、player_input 之前 ----------
@@ -211,7 +211,7 @@ export const runSearchVerify = async (): Promise<CheckResult[]> => {
   )
   check('Serper：返回结果', serper.value?.length === 1, JSON.stringify(serper.value))
   check('Serper：link 映射成 url', serper.value?.[0]?.url === 'https://b.test', serper.value?.[0]?.url)
-  check('Serper：snippet 映射成 content', serper.value?.[0]?.content === 'bb')
+  check('Serper：snippet 映射成 snippet', serper.value?.[0]?.snippet === 'bb')
   check('Serper：打到正确端点', serper.calls[0]?.url === 'https://google.serper.dev/search')
   check(
     'Serper：用 X-API-KEY 认证',
@@ -308,8 +308,9 @@ export const runSearchVerify = async (): Promise<CheckResult[]> => {
   )
   check(
     '清理：摘要里的换行与多余空格被压平',
-    multiline.value?.[0]?.content === '第一段 第二段 有空格',
-    JSON.stringify(multiline.value?.[0]?.content)
+    // 响应体里是 Tavily 的 content 字段，映射后统一叫 snippet
+    multiline.value?.[0]?.snippet === '第一段 第二段 有空格',
+    JSON.stringify(multiline.value?.[0]?.snippet)
   )
 
   // ---------- 11. 超时常量 ----------

@@ -9,6 +9,7 @@ import {
   IconThinkOutline14,
 } from '../base/icons.js'
 import { getSearchApiKey, setSearch, setThinking, useSettings } from '../../services/settings.js'
+import { needsSearchKey } from '../../services/search/providers.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
 import {
@@ -54,6 +55,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
+  const searchMode = useSettings((state) => state.searchSettings.mode)
   const searching = useChatStore(
     (state) => sessionId !== null && state.searching[sessionId] === true
   )
@@ -147,9 +149,12 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     /**
      * 开了智能搜索却没配 Key：拦下来提示，别让请求白跑一趟。
      *
+     * 只有 Tavily / Serper 需要自己的 Key。DeepSeek 内置复用对话 Key，
+     * 无搜索模式根本不搜——这两种都不该被这条拦住。
+     *
      * 判断放在「已经确认有内容要发」之后：空输入点发送不该弹这个提示。
      */
-    if (search && !getSearchApiKey().trim()) {
+    if (search && needsSearchKey(searchMode) && !getSearchApiKey().trim()) {
       showToast({ key: 'searchNoKey', type: 'error' })
       return
     }

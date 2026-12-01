@@ -1,48 +1,69 @@
 import { useState } from 'react'
 import {
-  getSearchApiKey,
   setSearchApiKey,
-  setSearchProvider,
+  setSearchMode,
   useSettings,
-  type SearchProviderId,
 } from '../../services/settings.js'
+import { needsSearchKey, type SearchMode } from '../../services/search/providers.js'
 import { useTranslate } from '../../i18n/index.js'
 import { Select } from '../base/Select.js'
 import styles from './Settings.module.css'
 
 /**
- * 第三方搜索服务的配置。
+ * 搜索模式的配置。
  *
- * 与模型 API Key 平级放在「数据管理」里：两者都是「填了才能用的凭据」，
- * 分开摆会让用户找不着。
+ * 四选一，其中两种是根本不同的路径，所以界面要说清区别：
+ * - Tavily / Serper：客户端搜索，需要填它们自己的 Key；
+ * - DeepSeek 内置：服务端搜索，复用对话那套 API Key，不填搜索 Key；
+ * - 无搜索：不搜。
  *
- * Key 按服务商分别存：切换服务商不该把另一家的 Key 冲掉——
+ * Key **按服务商分开存**：切到 Serper 再切回 Tavily，Tavily 的 Key 必须还在。
  * 用户可能两家都有账号，来回切的成本应该只是一次点击。
  */
 
-const PROVIDERS: { value: SearchProviderId; label: string }[] = [
+const MODES: { value: SearchMode; label: string }[] = [
   { value: 'tavily', label: 'Tavily' },
   { value: 'serper', label: 'Serper.dev' },
+  { value: 'deepseek', label: 'DeepSeek 内置' },
+  { value: 'none', label: '无搜索' },
 ]
 
 /** 各服务商的申请入口，直接给可点的链接，省得用户去搜。 */
-const PROVIDER_HOME: Record<SearchProviderId, string> = {
+const PROVIDER_HOME: Partial<Record<SearchMode, string>> = {
   tavily: 'https://app.tavily.com/home',
   serper: 'https://serper.dev/dashboard',
+}
+
+/** 当前模式对应的持久化 Key 槽位；deepseek / none 没有槽位。 */
+const keySlotOf = (mode: SearchMode): 'tavily' | 'serper' | null => {
+  if (mode === 'tavily') {
+    return 'tavily'
+  }
+  if (mode === 'serper') {
+    return 'serper'
+  }
+  return null
 }
 
 export const SearchSettingsField = () => {
   const t = useTranslate()
   const searchSettings = useSettings((state) => state.searchSettings)
-  const currentKey = getSearchApiKey()
+  const mode = searchSettings.mode
+  const slot = keySlotOf(mode)
+  const currentKey = slot ? (searchSettings.keys[slot] ?? '') : ''
   const [draft, setDraft] = useState(currentKey)
   const [editing, setEditing] = useState(false)
   const [saved, setSaved] = useState(false)
 
-  const showInput = !currentKey || editing
+  const showInput = needsSearchKey(mode) && (!currentKey || editing)
+  const home = PROVIDER_HOME[mode]
 
   const commit = () => {
-    setSearchApiKey(draft.trim())
+    // 显式指定写哪个槽位：切换下拉时 mode 可能刚变，
+    // 靠「当前 mode」推断会把 Key 写进前一个服务商
+    if (slot) {
+      setSearchApiKey(draft.trim(), slot)
+    }
     setEditing(false)
     setSaved(true)
     // 只做一次轻提示，下次输入时清掉
@@ -56,63 +77,74 @@ export const SearchSettingsField = () => {
         <div className={styles.searchRow}>
           <Select
             ariaLabel={t('searchApiKeyLabel')}
-            value={searchSettings.provider}
-            options={PROVIDERS}
+            value={mode}
+            options={MODES}
             className={styles.searchProvider}
             onChange={(value) => {
-              setSearchProvider(value)
+              setSearchMode(value)
               // 换服务商后输入框要显示它自己那把 Key
-              setDraft(useSettings.getState().searchSettings.keys[value] ?? '')
+              const nextSlot = keySlotOf(value)
+              setDraft(nextSlot ? (useSettings.getState().searchSettings.keys[nextSlot] ?? '') : '')
               setEditing(false)
+              setSaved(false)
             }}
           />
-          {showInput ? (
-            <input
-              className={styles.searchKeyInput}
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={t('searchApiKeyPlaceholder')}
-              value={draft}
-              onChange={(event) => {
-                setDraft(event.target.value)
-                setSaved(false)
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                  commit()
-                }
-              }}
-            />
-          ) : (
-            <button
-              type="button"
-              className={styles.searchKeyMask}
-              onClick={() => {
-                setDraft(currentKey)
-                setEditing(true)
-              }}
-            >
-              <span>{'*'.repeat(Math.min(currentKey.length, 32))}</span>
-              <span className={styles.searchKeyEdit}>{t('apiKeyEdit')}</span>
-            </button>
-          )}
+          {/* DeepSeek 内置与无搜索都不需要搜索 Key，不显示输入框 */}
+          {needsSearchKey(mode) ? (
+            showInput ? (
+              <input
+                className={styles.searchKeyInput}
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={t('searchApiKeyPlaceholder')}
+                value={draft}
+                onChange={(event) => {
+                  setDraft(event.target.value)
+                  setSaved(false)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    commit()
+                  }
+                }}
+              />
+            ) : (
+              <button
+                type="button"
+                className={styles.searchKeyMask}
+                onClick={() => {
+                  setDraft(currentKey)
+                  setEditing(true)
+                }}
+              >
+                <span>{'*'.repeat(Math.min(currentKey.length, 32))}</span>
+                <span className={styles.searchKeyEdit}>{t('apiKeyEdit')}</span>
+              </button>
+            )
+          ) : null}
         </div>
+
+        {/* 当前模式的说明：说清它搜不搜、要什么 Key、有什么限制 */}
         <div className={styles.description}>
           {saved
             ? t('searchApiKeySaved')
-            : t('searchApiKeyDescription', { provider: PROVIDERS.find((p) => p.value === searchSettings.provider)?.label ?? '' })}
+            : mode === 'deepseek'
+              ? t('searchModeDeepseekDescription')
+              : mode === 'none'
+                ? t('searchModeNoneDescription')
+                : t('searchApiKeyDescription', {
+                    provider: MODES.find((item) => item.value === mode)?.label ?? '',
+                  })}
         </div>
-        <div className={styles.description}>
-          <a
-            className={styles.searchKeyLink}
-            href={PROVIDER_HOME[searchSettings.provider]}
-            target="_blank"
-            rel="noreferrer"
-          >
-            {t('searchApiKeyGet')}
-          </a>
-        </div>
+
+        {home ? (
+          <div className={styles.description}>
+            <a className={styles.searchKeyLink} href={home} target="_blank" rel="noreferrer">
+              {t('searchApiKeyGet')}
+            </a>
+          </div>
+        ) : null}
       </div>
     </div>
   )

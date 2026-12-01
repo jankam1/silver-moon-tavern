@@ -116,6 +116,9 @@ export const en = {
     'Used by the Smart Search button. {provider} is built for LLM retrieval. The key stays in this browser.',
   searchApiKeySaved: 'Saved',
   searchApiKeyGet: 'Get a key →',
+  searchModeDeepseekDescription:
+    'DeepSeek searches the web server-side. No separate key needed — your chat API key above is reused. Requests in this mode are forced to deepseek-flash with thinking disabled.',
+  searchModeNoneDescription: 'No web search at all. The search button will not trigger retrieval.',
   searchNoKey: 'Add a search API key in Settings first',
   searchFailed: 'Search failed, fell back to a normal reply',
   searchSearching: 'Searching…',

@@ -111,6 +111,9 @@ export const zh = {
     '用于「智能搜索」按钮，{provider} 专为模型检索设计。Key 只保存在本机浏览器里。',
   searchApiKeySaved: '已保存',
   searchApiKeyGet: '去申请一个 Key →',
+  searchModeDeepseekDescription:
+    '由 DeepSeek 服务端直接联网检索，不需要另外填 Key（复用上面的对话 API Key）。选择此项后，本模式下的请求会强制使用 deepseek-flash 并关闭思考模式。',
+  searchModeNoneDescription: '不进行任何联网搜索。搜索按钮点击后不会触发检索。',
   searchNoKey: '请先在设置中填入搜索 API Key',
   searchFailed: '搜索失败，已回退到普通对话',
   searchSearching: '正在搜索…',

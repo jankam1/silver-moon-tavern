@@ -7,6 +7,9 @@ import {
 } from './llm/defaults.js'
 import type { LlmProvider } from './llm/types.js'
 import { normalizeLocation, type UserLocation } from './location.js'
+import type { SearchKeys, SearchMode } from './search/providers.js'
+
+export type { SearchKeys, SearchMode } from './search/providers.js'
 
 export type Locale = 'zh-CN' | 'en-US'
 
@@ -14,18 +17,19 @@ export type Locale = 'zh-CN' | 'en-US'
 export type ThemePreference = 'light' | 'dark' | 'system'
 
 /**
- * 第三方搜索服务商。
+ * 搜索配置。
  *
- * 两家都专为 LLM 设计，且允许浏览器直接跨域调用（CORS），
- * 所以纯前端就能用，不需要自建中转。
+ * mode 是四选一，包含两种根本不同的路径：
+ * - tavily / serper：客户端搜索，需要用户自己填 Key；
+ * - deepseek：服务端内置搜索，复用对话用的 DeepSeek API Key，不需要单独填；
+ * - none：不搜索。
+ *
+ * keys 只存客户端搜索那两家的 Key，且**按服务商分开存**：
+ * 切到 Serper 再切回 Tavily，Tavily 的 Key 必须还在。
  */
-export type SearchProviderId = 'tavily' | 'serper'
-
-/** 搜索服务商的一项配置：选一个服务商、填它自己的 Key。 */
 export type SearchSettings = {
-  provider: SearchProviderId
-  /** 按服务商分别存 Key：换服务商再换回来时，原来那把还在 */
-  keys: Record<SearchProviderId, string>
+  mode: SearchMode
+  keys: SearchKeys
 }
 
 /** 本机设置，存 localStorage：API Key、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态 */
@@ -155,18 +159,27 @@ const initial = initialProviders()
  * 直接播平会得到 undefined 导致 UI 拿到 undefined 崩溃。
  */
 const initialSearchSettings = (): SearchSettings => {
-  let saved: Partial<SearchSettings> = {}
+  let saved: Partial<SearchSettings> & { provider?: unknown } = {}
   try {
     const parsed: unknown = JSON.parse(read(KEYS.searchSettings) ?? 'null')
     if (parsed && typeof parsed === 'object') {
-      saved = parsed as Partial<SearchSettings>
+      saved = parsed as typeof saved
     }
   } catch {
     saved = {}
   }
-  const provider: SearchProviderId = saved.provider === 'serper' ? 'serper' : 'tavily'
+  /**
+   * 迁移旧结构：上一版存的是 { provider: 'tavily' | 'serper' }。
+   * 直接读 mode 会拿到 undefined，那会把用户的配置悄悄重置成默认值，
+   * 所以这里读一次旧字段。
+   */
+  const raw = saved.mode ?? saved.provider
+  const mode: SearchMode =
+    raw === 'serper' || raw === 'deepseek' || raw === 'none' || raw === 'tavily'
+      ? raw
+      : 'tavily'
   return {
-    provider,
+    mode,
     keys: {
       tavily: typeof saved.keys?.tavily === 'string' ? saved.keys.tavily : '',
       serper: typeof saved.keys?.serper === 'string' ? saved.keys.serper : '',
@@ -198,38 +211,72 @@ export const useSettings = create<Settings>(() => ({
   statusBarVisible: read(KEYS.statusBarVisible) !== 'false',
 }))
 
-/** 当前搜索服务商。 */
-export const getSearchProvider = (): SearchProviderId =>
-  useSettings.getState().searchSettings.provider
+/** 当前搜索模式。 */
+export const getSearchMode = (): SearchMode => useSettings.getState().searchSettings.mode
 
-/** 当前搜索服务商的 Key；空串表示没配。 */
+/**
+ * 当前模式需要的搜索 Key；空串表示没配。
+ *
+ * DeepSeek 内置与 none 都不需要搜索 Key，返回空串——
+ * 前者复用对话那套 API Key，后者根本不搜。
+ */
 export const getSearchApiKey = (): string => {
-  const { provider, keys } = useSettings.getState().searchSettings
-  return keys[provider] ?? ''
+  const { mode, keys } = useSettings.getState().searchSettings
+  if (mode === 'tavily') {
+    return keys.tavily ?? ''
+  }
+  if (mode === 'serper') {
+    return keys.serper ?? ''
+  }
+  return ''
 }
 
-/** 搜索是否可用：开关打开且当前服务商配了 Key。 */
+/**
+ * 搜索是否可用。
+ *
+ * 三种真搜索各不相同：
+ * - tavily / serper 要自己的 Key；
+ * - deepseek 复用对话用的 API Key，没有那个才是真不可用；
+ * - none 永远「可用」——它本来就不搜，不该被判成配置缺失。
+ */
 export const isSearchReady = (): boolean => {
   const state = useSettings.getState()
-  return state.search && getSearchApiKey().trim() !== ''
+  if (!state.search) {
+    return false
+  }
+  const mode = state.searchSettings.mode
+  if (mode === 'deepseek') {
+    // 复用对话 Key：有它就行
+    return Boolean(getActiveProvider()?.apiKey.trim())
+  }
+  if (mode === 'none') {
+    return true
+  }
+  return getSearchApiKey().trim() !== ''
 }
 
-/** 切换搜索服务商；Key 按服务商分开存，切回来还是原来那把。 */
-export const setSearchProvider = (provider: SearchProviderId) => {
+/** 切换搜索模式；Key 按服务商分开存，切回来还是原来那把。 */
+export const setSearchMode = (mode: SearchMode) => {
   useSettings.setState((state) => {
-    const next: SearchSettings = { ...state.searchSettings, provider }
+    const next: SearchSettings = { ...state.searchSettings, mode }
     write(KEYS.searchSettings, JSON.stringify(next))
     return { searchSettings: next }
   })
 }
 
-/** 设置当前搜索服务商的 Key。 */
-export const setSearchApiKey = (apiKey: string) => {
+/**
+ * 设置某个服务商的 Key。
+ *
+ * 默认写「当前模式」那把；显式传 provider 可以写到指定服务商上
+ * （设置面板切换下拉时要先写对位置，否则会写进前一个服务商）。
+ */
+export const setSearchApiKey = (apiKey: string, provider?: 'tavily' | 'serper') => {
   useSettings.setState((state) => {
-    const provider = state.searchSettings.provider
+    const { mode } = state.searchSettings
+    const target = provider ?? (mode === 'serper' ? 'serper' : 'tavily')
     const next: SearchSettings = {
       ...state.searchSettings,
-      keys: { ...state.searchSettings.keys, [provider]: apiKey },
+      keys: { ...state.searchSettings.keys, [target]: apiKey },
     }
     write(KEYS.searchSettings, JSON.stringify(next))
     return { searchSettings: next }

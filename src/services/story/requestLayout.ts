@@ -4,6 +4,8 @@ import { toRequestMessages } from '../chat/reply.js'
 import { buildDynamicBlocks } from './prompt.js'
 import { describeWorldEntries, pickWorldEntries } from './reminder.js'
 import { describeAttitudes } from './state-parse.js'
+import type { SearchMode, SearchResult } from '../search/providers.js'
+import { isClientSearchMode } from '../search/providers.js'
 import type { StoryCard } from './types.js'
 
 /**
@@ -157,21 +159,24 @@ export type DynamicParts = {
  * 摘要可能很长，这里不做截断——真实内容有助于回答质量；
  * 限流在上游（每次最多 5 条）。
  */
-const formatSearchResults = (
-  results: { title: string; url: string; content: string }[]
-): string =>
+const formatSearchResults = (results: SearchResult[]): string =>
   results
     .map((item, index) => {
       const title = item.title || item.url
       const head = `${index + 1}. [${title}](${item.url})`
-      return item.content ? `${head} - ${item.content}` : head
+      return item.snippet ? `${head} - ${item.snippet}` : head
     })
     .join('\n')
 
-/** 搜索结果为空时返回空串，拼装时整块省略。 */
-export const buildSearchBlock = (
-  results: { title: string; url: string; content: string }[] | undefined
-): string => (results && results.length > 0 ? formatSearchResults(results) : '')
+/**
+ * 搜索结果为空时返回空串，拼装时整块省略。
+ *
+ * 注意：DeepSeek 内置模式与无搜索模式永远走到这里拿到空串——
+ * 它们的适配器 search() 返回空数组。但**不要把「空」当成判断依据**：
+ * 走哪条路径由 mode 决定，见 isClientSearchMode。
+ */
+export const buildSearchBlock = (results: SearchResult[] | undefined): string =>
+  results && results.length > 0 ? formatSearchResults(results) : ''
 
 /**
  * 从故事卡与玩家输入算出本轮的动态块。
@@ -185,7 +190,7 @@ export const buildDynamicParts = (
   playerInput: string,
   trigger?: string,
   env?: string,
-  searchResults?: { title: string; url: string; content: string }[]
+  searchResults?: SearchResult[]
 ): DynamicParts => {
   const dynamic = buildDynamicBlocks(card)
   const fromSections = (id: string): string =>
@@ -261,7 +266,7 @@ export const composeTurn = (
   playerInput: string,
   trigger?: string,
   env?: string,
-  searchResults?: { title: string; url: string; content: string }[]
+  searchResults?: SearchResult[]
 ): string => {
   const input = playerInput.trim()
   const hasSearch = (searchResults?.length ?? 0) > 0
@@ -331,6 +336,7 @@ export const buildRequestMessages = ({
   keepRounds,
   composedText,
   searchResults,
+  searchMode,
 }: {
   history: Message[]
   question: UserMessage
@@ -355,12 +361,24 @@ export const buildRequestMessages = ({
    * 现场传入，函数本身不读任何存储。下一轮重新组装时又变成新的，
    * 所以不会破坏前缀缓存。
    */
-  searchResults?: { title: string; url: string; content: string }[]
+  searchResults?: SearchResult[]
+  /**
+   * 本轮的搜索模式。
+   *
+   * 作用只有一个：**兜底拦截**。DeepSeek 内置与 none 是服务端/无搜索路径，
+   * 客户端不该注入任何搜索结果块——哪怕调用方误传了 searchResults，
+   * 这里也要拦下来。判定走 mode，不看 searchResults 是否为空：
+   * 两种模式都可能是空，靠「空」推断会把两条路径混成一谈。
+   */
+  searchMode?: SearchMode
 }): MessageParam[] => {
   const playerInput = question.content ?? ''
+  // 只有客户端搜索模式才允许注入搜索结果；其余模式一律清空
+  const injectable = searchMode === undefined || isClientSearchMode(searchMode)
+  const results = injectable ? searchResults : undefined
   const questionText =
     prefix !== undefined
       ? (composedText ?? prefix.latestReminder ?? playerInput)
-      : composeTurn(card, playerInput, trigger, env, searchResults)
+      : composeTurn(card, playerInput, trigger, env, results)
   return toRequestMessages(history, question, prefix, thinking ?? false, questionText, keepRounds)
 }

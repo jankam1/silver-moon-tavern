@@ -11,8 +11,13 @@ import {
   uploadAttachment,
   useUploads,
 } from '../attachments.js'
-import { useSettings, getSearchApiKey } from '../settings.js'
-import { searchWeb, type SearchResult } from '../search/webSearch.js'
+import { useSettings } from '../settings.js'
+import {
+  createSearchProvider,
+  isClientSearchMode,
+  type SearchResult,
+} from '../search/providers.js'
+import { planRequest } from './requestPlan.js'
 import { showToast } from '../../components/base/toastState.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
 import * as db from './db.js'
@@ -101,12 +106,20 @@ const FILE_RETRY_LIMIT = 2
 /** 退避基数，第 n 次重试等待 2^n 倍；连续失败达到上限就放弃，把原始报错展示出来 */
 const FILE_RETRY_BASE_DELAY = 1000
 
-/** 阅读链接始终开启，智能搜索开关控制是否另行声明搜索工具（含边想边搜）。 */
-const serverTools = (search: boolean): CreateMessageRequest['tools'] => {
+/**
+ * 请求体里的工具声明。
+ *
+ * `builtinSearch` 为 true 时才声明 deepseek_web_search——也就是只有
+ * 「DeepSeek 内置搜索」模式会带上它。Tavily / Serper 模式虽然也开了搜索，
+ * 但结果由客户端自己拼进消息，再声明服务端搜索工具会让模型重复搜一遍。
+ *
+ * 阅读链接始终开启：它不依赖搜索模式，读的是本轮消息里的链接。
+ */
+const serverTools = (builtinSearch: boolean): CreateMessageRequest['tools'] => {
   const tools: CreateMessageRequest['tools'] = [
     { type: 'deepseek_read_url', name: 'deepseek_read_url' },
   ]
-  if (search) {
+  if (builtinSearch) {
     tools.push({ type: 'deepseek_web_search', name: 'deepseek_web_search' })
   }
   return tools
@@ -1713,19 +1726,28 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
          * 失败一律降级：searchWeb 返回 null 就当作没搜过，照常发普通请求。
          * 只有真拿到结果才往 reply 上记搜索状态，供界面对账。
          */
-        if (request.search && searchResults === undefined) {
-          const { provider } = useSettings.getState().searchSettings
-          const apiKey = getSearchApiKey()
+        /**
+         * 搜索：**按 mode 显式分支**，两条路径互不干扰。
+         *
+         * - tavily / serper：客户端搜索，调适配器、拿结果、后面拼进后缀；
+         * - deepseek：服务端搜索，这里什么都不做（不调 search()、
+         *   不注入任何块），由请求体里的 deepseek_web_search 工具完成；
+         * - none：什么都不做。
+         *
+         * 判定依据是 mode，**绝不看 search() 的返回值**——
+         * deepseek 与 none 的适配器都返回空数组，靠返回值推断会
+         * 把「服务端搜索」误认成「客户端搜索失败」。
+         */
+        const searchMode = useSettings.getState().searchSettings.mode
+        if (request.search && searchResults === undefined && isClientSearchMode(searchMode)) {
+          const keys = useSettings.getState().searchSettings.keys
+          const adapter = createSearchProvider(searchMode, keys)
           // 标记「搜索中」：界面据此显示搜索提示，而不是空白等待
           set((state) => ({ searching: { ...state.searching, [sessionId]: true } }))
           try {
             searchResults =
-              (await searchWeb({
-                provider,
-                apiKey,
-                query: request.question.content,
-                signal: controller.signal,
-              })) ?? undefined
+              (await adapter.search(request.question.content, { signal: controller.signal })) ??
+              undefined
           } finally {
             // 无论成败都清掉，避免界面卡在「搜索中」。
             // 用解构代替 delete：动态 delete 会让对象退化成字典模式，
@@ -1858,6 +1880,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           trigger: notices,
           // 搜索结果只在这一次组装里用；不写进 question，也就不进历史
           searchResults,
+          // 把 mode 也传下去：组装层据此兜底拦截——
+          // deepseek / none 模式即使误传了结果也不会被注入
+          searchMode,
           // 绑定故事卡时才裁剪：普通聊天没有摘要机制兜底，
           // 截断会让它「忘记」用户前面说过的话。
           keepRounds: card ? KEEP_ROUNDS : undefined,
@@ -1884,9 +1909,27 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         const provider = getActiveProvider()
         const systemPrompt = card ? buildSystemPrompt(card) : SYSTEM_PROMPT
         const providerMessages = toProviderMessages(messages)
+        /**
+         * 本轮计划：模型、思考、工具、走哪条搜索路径。
+         *
+         * 三条互斥红线全在这个纯函数里（见 requestPlan.ts），
+         * store 只负责照着执行——这样规则可以被单测穷举，
+         * 不必启动流就能验证。
+         */
+        const plan = planRequest({
+          enabled: request.search === true,
+          mode: searchMode,
+          model: initial.model ?? MODEL,
+          thinking: initial.thinking ?? false,
+        })
+        const requestTools = serverTools(plan.declareWebSearch)
         const events = provider
           ? toMessageEvents(
-              createClient(provider).chat(
+              createClient({
+                ...provider,
+                // provider 层的模型名来自配置；内置搜索要强制换模型
+                model: plan.model,
+              }).chat(
                 {
                   system: systemPrompt,
                   messages: providerMessages,
@@ -1900,12 +1943,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             streamMessage(
               useSettings.getState().apiKey ?? '',
               {
-                model: initial.model ?? MODEL,
+                model: plan.model,
                 system: systemPrompt,
                 messages,
-                thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
+                thinking: { type: plan.thinking ? 'enabled' : 'disabled' },
                 safety_check: SAFETY_CHECK,
-                tools: serverTools(initial.search ?? false),
+                tools: requestTools,
                 ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
               },
               controller.signal

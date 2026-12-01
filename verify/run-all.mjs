@@ -133,6 +133,12 @@ const SUITES = [
   { name: 'prompt', module: 'prompt-verify', fn: 'runPromptVerify', desc: '系统提示与提醒' },
   { name: 'cache-layout', module: 'cache-layout-verify', fn: 'runCacheLayoutVerify', desc: '缓存优先布局' },
   { name: 'search', module: 'search-verify', fn: 'runSearchVerify', desc: '智能搜索' },
+  {
+    name: 'search-providers',
+    module: 'search-providers-verify',
+    fn: 'runSearchProvidersVerify',
+    desc: '多 Provider 与互斥',
+  },
   { name: 'b2', module: 'b2-verify', fn: 'runB2Verify', desc: '触发器与存档' },
   { name: 'e2e', module: 'e2e-verify', fn: 'runE2eVerify', desc: '请求组装' },
   { name: 'llm', module: 'llm-verify', fn: 'runLlmVerify', desc: 'provider 抽象层' },

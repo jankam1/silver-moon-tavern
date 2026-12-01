@@ -1,0 +1,288 @@
+/**
+ * 搜索的统一接口与四种适配器。
+ *
+ * 四种模式互斥，分成两条根本不同的路径，必须在组装层显式分支：
+ *
+ * - tavily / serper：**客户端搜索**。前端主动调第三方 API，把结果拼进
+ *   本轮 user 消息的 <search_results> 块，请求体不带任何搜索工具声明。
+ * - deepseek：**服务端搜索**。前端什么都不做（search() 返回空数组），
+ *   由 DeepSeek 在对话请求里用 deepseek_web_search 工具自己上网。
+ * - none：不搜索。
+ *
+ * 为什么适配器要统一：上层只想知道「该不该搜、怎么搜」，
+ * 不想关心底下是 HTTP 调用还是空实现。但**判断走哪条路径必须看 mode**，
+ * 绝不能看 search() 有没有返回结果——deepseek 与 none 都返回空数组，
+ * 靠返回值推断会把两条路径混成一谈。
+ */
+
+/** 统一的搜索结果。snippet 内为单行化后的摘要。 */
+export type SearchResult = {
+  title: string
+  url: string
+  /** 摘要正文；服务商没给就空串，拼装时会跳过 */
+  snippet: string
+}
+
+/** 搜索模式：三种真搜索 + 无搜索。 */
+export type SearchMode = 'tavily' | 'serper' | 'deepseek' | 'none'
+
+/** 各服务商自己的 Key；DeepSeek 复用对话用的 API Key，不需要单独存。 */
+export type SearchKeys = {
+  tavily?: string
+  serper?: string
+}
+
+/** 一次搜索调用需要的运行时上下文。 */
+export type SearchContext = {
+  /** 外部中止信号（玩家点停止、切换会话） */
+  signal?: AbortSignal
+}
+
+/** 统一契约：给一句查询，拿回几条结果。 */
+export type SearchProvider = {
+  /** 适配器标识，便于日志与断言 */
+  readonly mode: SearchMode
+  /**
+   * 执行搜索。
+   *
+   * 返回 null 表示「这次没搜到」（网络、超时、鉴权、配额、空结果都算），
+   * 调用方据此降级成普通对话。**不抛异常**——搜索失败不该打断玩家发言。
+   */
+  search(query: string, context?: SearchContext): Promise<SearchResult[] | null>
+}
+
+/** 超时上限：超过就放弃，降级成普通对话。 */
+export const SEARCH_TIMEOUT_MS = 10_000
+
+/** 每次最多带回几条。多了会挤占上下文，也稀释注意力。 */
+export const SEARCH_RESULT_LIMIT = 5
+
+/**
+ * 把搜索结果的标题/摘要清理成单行。
+ *
+ * 摘要里常有换行与多余空白，直接拼进 XML 风格的标签里会把结构撑乱，
+ * 模型也难判断哪一行属于哪一条。
+ */
+const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim()
+
+/**
+ * 失败时的控制台日志。
+ *
+ * 测试会大量触发失败路径，堆一屏日志不好看；用 SEARCH_QUIET
+ * 这种「测试里显式关掉」的开关比全局静音更可控——
+ * 真实使用中这些信息恰恰是最该看到的。
+ */
+const warn = (message: string) => {
+  if (process.env.NODE_ENV !== 'production' && process.env.SEARCH_QUIET !== '1') {
+    // eslint-disable-next-line no-console
+    console.warn('[search] ' + message)
+  }
+}
+
+/** Tavily 的响应结构（只取用得到的字段）。 */
+type TavilyResponse = {
+  results?: { title?: string; url?: string; content?: string }[]
+}
+
+/** Serper 的响应结构。 */
+type SerperResponse = {
+  organic?: { title?: string; link?: string; snippet?: string }[]
+}
+
+/**
+ * 客户端 HTTP 搜索的共用实现。
+ *
+ * Tavily 与 Serper 只在「URL / 认证头 / 请求体 / 响应字段」上不同，
+ * 重试、超时、降级、日志的骨架完全一样，所以抽成一个函数，
+ * 由调用方传入这几处差异。
+ */
+const runHttpSearch = async (
+  label: string,
+  apiKey: string,
+  query: string,
+  buildRequest: (key: string, q: string, signal: AbortSignal) => { url: string; init: RequestInit },
+  parse: (data: unknown) => SearchResult[],
+  context?: SearchContext
+): Promise<SearchResult[] | null> => {
+  const trimmedKey = apiKey.trim()
+  const trimmedQuery = query.trim()
+  if (!trimmedKey || !trimmedQuery) {
+    return null
+  }
+
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  context?.signal?.addEventListener('abort', onAbort, { once: true })
+  const timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS)
+
+  try {
+    const { url, init } = buildRequest(trimmedKey, trimmedQuery, controller.signal)
+    const response = await fetch(url, init)
+    if (!response.ok) {
+      // 401/403 是 Key 问题，429 是配额，都是用户该知道的
+      warn(`${label} 返回 HTTP ${response.status}`)
+      return null
+    }
+    const data: unknown = await response.json()
+    const usable = parse(data).slice(0, SEARCH_RESULT_LIMIT)
+    if (usable.length === 0) {
+      warn(`${label} 没有返回可用结果`)
+      return null
+    }
+    return usable
+  } catch (error) {
+    // 超时会走到这里（AbortError）；玩家中止也会，但那种情况已经被 signal 拦下
+    if (!context?.signal?.aborted) {
+      warn('搜索失败：' + (error instanceof Error ? error.message : String(error)))
+    }
+    return null
+  } finally {
+    clearTimeout(timer)
+    context?.signal?.removeEventListener('abort', onAbort)
+  }
+}
+
+/**
+ * Tavily 适配器。
+ *
+ * POST https://api.tavily.com/search，Bearer 认证；
+ * 响应里的 content 映射成统一的 snippet。
+ */
+export const createTavilyAdapter = (apiKey: string): SearchProvider => ({
+  mode: 'tavily',
+  search: (query, context) =>
+    runHttpSearch(
+      'tavily',
+      apiKey,
+      query,
+      (key, q, signal) => ({
+        url: 'https://api.tavily.com/search',
+        init: {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${key}`,
+          },
+          body: JSON.stringify({
+            query: q,
+            max_results: SEARCH_RESULT_LIMIT,
+            // 关掉深度模式：对话里要的是几条能引用的摘要，
+            // 不是一份要生成几十秒的研究报告。
+            search_depth: 'basic',
+            include_answer: false,
+          }),
+          signal,
+        },
+      }),
+      (data) =>
+        ((data as TavilyResponse).results ?? [])
+          .map((item) => ({
+            title: oneLine(item.title ?? ''),
+            url: (item.url ?? '').trim(),
+            snippet: oneLine(item.content ?? ''),
+          }))
+          .filter((item) => item.url !== ''),
+      context
+    ),
+})
+
+/**
+ * Serper 适配器。
+ *
+ * POST https://google.serper.dev/search，X-API-KEY 认证；
+ * 响应里的 link 映射成 url、snippet 原样映射。
+ */
+export const createSerperAdapter = (apiKey: string): SearchProvider => ({
+  mode: 'serper',
+  search: (query, context) =>
+    runHttpSearch(
+      'serper',
+      apiKey,
+      query,
+      (key, q, signal) => ({
+        url: 'https://google.serper.dev/search',
+        init: {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            // Serper 用小写的 x-api-key 也行，这里按官方示例写全大写
+            'X-API-KEY': key,
+          },
+          body: JSON.stringify({ q, num: SEARCH_RESULT_LIMIT }),
+          signal,
+        },
+      }),
+      (data) =>
+        ((data as SerperResponse).organic ?? [])
+          .map((item) => ({
+            title: oneLine(item.title ?? ''),
+            url: (item.link ?? '').trim(),
+            snippet: oneLine(item.snippet ?? ''),
+          }))
+          .filter((item) => item.url !== ''),
+      context
+    ),
+})
+
+/**
+ * DeepSeek 内置搜索适配器。
+ *
+ * **它不发起任何网络请求**，search() 永远返回空数组。
+ *
+ * 存在的意义只是让路由器统一：上层拿到一个 SearchProvider 就能问
+ * 「搜一下」，不必到处写 mode 判断。真正的搜索由 DeepSeek 服务端
+ * 在对话请求里用 deepseek_web_search 工具完成，客户端拿不到结果，
+ * 也不需要拿——结果直接进了模型的上下文。
+ *
+ * 所以：**判断走哪条路径必须看 mode，不能看 search() 的返回值。**
+ * 这里返回空数组是「客户端没有结果」的意思，不是「搜索失败了」。
+ */
+export const createDeepSeekBuiltinAdapter = (): SearchProvider => ({
+  mode: 'deepseek',
+  search: async () => [],
+})
+
+/**
+ * 无搜索适配器。
+ *
+ * 与 DeepSeek 内置一样返回空数组，但它连服务端搜索都不做。
+ * 两者靠 mode 区分，不能靠返回值。
+ */
+export const createNoopAdapter = (): SearchProvider => ({
+  mode: 'none',
+  search: async () => [],
+})
+
+/**
+ * 路由器：按 mode 造对应的适配器。
+ *
+ * DeepSeek 内置与无搜索都不需要 Key，传进来也不会用。
+ */
+export const createSearchProvider = (
+  mode: SearchMode,
+  keys: SearchKeys = {}
+): SearchProvider => {
+  switch (mode) {
+    case 'tavily':
+      return createTavilyAdapter(keys.tavily ?? '')
+    case 'serper':
+      return createSerperAdapter(keys.serper ?? '')
+    case 'deepseek':
+      return createDeepSeekBuiltinAdapter()
+    case 'none':
+      return createNoopAdapter()
+  }
+}
+
+/** 这个模式是否需要用户自己填搜索 Key。 */
+export const needsSearchKey = (mode: SearchMode): boolean =>
+  mode === 'tavily' || mode === 'serper'
+
+/**
+ * 这个模式是否走「客户端搜索 + 后缀注入」这条路。
+ *
+ * 组装层用它做互斥分支：true 才调 search()、才注入 <search_results>；
+ * false（deepseek / none）绝不注入任何搜索结果块。
+ */
+export const isClientSearchMode = (mode: SearchMode): boolean =>
+  mode === 'tavily' || mode === 'serper'
