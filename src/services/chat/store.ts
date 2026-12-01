@@ -93,8 +93,14 @@ import {
   type UserMessage,
 } from './types.js'
 
-/** deepseek-flash 同时支持深度思考与图片输入 */
-const MODEL: ChatModel = 'deepseek-flash'
+/**
+ * 兜底模型。
+ *
+ * 实际使用的模型从 useSettings 读（用户可在设置里选），
+ * 这个常量只用于「历史回复没记录模型」这类无法回读的场景。
+ * deepseek-flash 同时支持深度思考与图片输入。
+ */
+const FALLBACK_MODEL: ChatModel = 'deepseek-flash'
 /** 所有生成请求统一携带的助手身份说明 */
 const SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
 /** 保留最近打开的详情；当前会话、生成中及尚未成功保存的会话不淘汰。 */
@@ -331,14 +337,21 @@ export const bindChatPersistence = () => {
   }
 }
 
-/** 按当前开关创建回复：深度思考对应 thinking，智能搜索控制 deepseek_web_search。 */
+/**
+ * 按当前开关创建回复。
+ *
+ * 这里记的是**用户配置的**模型与思考。真正发出去的值可能被
+ * 内置搜索覆盖（模型锁 flash），那个覆盖在 planRequest 算完后
+ * 会回写到 reply 上——见 streamReply 里的 planApplied 一段。
+ * 先记配置值是为了让「本轮的原始意图」也有据可查。
+ */
 const createReply = (): AssistantMessage => {
-  const { thinking, search } = useSettings.getState()
+  const { thinking, search, model } = useSettings.getState()
   return {
     id: createId(),
     role: 'assistant',
     createdAt: Date.now(),
-    model: MODEL,
+    model: model ?? FALLBACK_MODEL,
     thinking,
     search,
     prefix: true,
@@ -847,7 +860,7 @@ export const continueReply = (sessionId: string, messageId: string) => {
   const reply: AssistantMessage = {
     ...previous,
     // 未记录请求配置的回复，续写时使用默认模型和当前开关。
-    model: previous.model ?? MODEL,
+    model: previous.model ?? FALLBACK_MODEL,
     thinking: previous.thinking ?? thinking,
     search: previous.search ?? search,
     status: 'pending',
@@ -1541,8 +1554,8 @@ export const createStorySession = (cardId: string): string | null => {
  */
 const toProviderMessages = (
   messages: MessageParam[]
-): { role: 'user' | 'assistant'; content: string }[] => {
-  const out: { role: 'user' | 'assistant'; content: string }[] = []
+): { role: 'user' | 'assistant'; content: string; reasoning?: string }[] => {
+  const out: { role: 'user' | 'assistant'; content: string; reasoning?: string }[] = []
   for (const message of messages) {
     // latest_reminder 是 Anthropic 专有的注入通道。改造后会话层不再产生它，
     // 但旧数据/旧调用方可能还带着，这里仍然并进下一条 user，
@@ -1558,7 +1571,19 @@ const toProviderMessages = (
       typeof message.content === 'string'
         ? message.content
         : message.content.map((block) => (block.type === 'text' ? block.text : '')).join('')
-    out.push({ role: message.role, content: text })
+    /**
+     * reasoning 只在组装层给过时才透传。
+     *
+     * 这里不做「有就传」的判断（比如看 thinking 开没开）：
+     * 该不该带是 hasTools 决定的，已经在 reply.ts 算过。
+     * 客户端再判断一次，两处规则迟早不一致。
+     */
+    const reasoning = message.role === 'assistant' ? message.reasoning : undefined
+    out.push(
+      reasoning === undefined
+        ? { role: message.role, content: text }
+        : { role: message.role, content: text, reasoning }
+    )
   }
   return out
 }
@@ -1869,13 +1894,29 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           filledClockNotices.delete(sessionId)
         }
         // 组装本轮请求：动态数据只进最后一条 user，历史保持纯对话。
+        /**
+         * 本轮计划：模型、思考、工具、走哪条搜索路径。
+         *
+         * 必须先于组装算出来，因为组装要用它决定两件事：
+         * - reasoning 要不要回传（hasTools）；
+         * - 结果块允不允许注入（searchPath）。
+         *
+         * 三条互斥红线全在 planRequest 这个纯函数里（见 requestPlan.ts），
+         * store 只负责照着执行——规则可被单测穷举，不必启动流就能验证。
+         */
+        const plan = planRequest({
+          enabled: request.search === true,
+          mode: searchMode,
+          model: useSettings.getState().model ?? FALLBACK_MODEL,
+          thinking: initial.thinking ?? useSettings.getState().thinking,
+        })
         // 具体规则集中在 buildRequestMessages，这里不重复一遍。
         const messages = buildRequestMessages({
           history: prepared.history,
           question: prepared.question,
           card,
           prefix: prepared.prefix,
-          thinking: initial.thinking ?? false,
+          thinking: plan.thinking,
           env: baseReminder,
           trigger: notices,
           // 搜索结果只在这一次组装里用；不写进 question，也就不进历史
@@ -1883,6 +1924,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           // 把 mode 也传下去：组装层据此兜底拦截——
           // deepseek / none 模式即使误传了结果也不会被注入
           searchMode,
+          // 带工具时历史推理要回传，否则服务端缺上下文
+          hasTools: plan.hasTools,
           // 绑定故事卡时才裁剪：普通聊天没有摘要机制兜底，
           // 截断会让它「忘记」用户前面说过的话。
           keepRounds: card ? KEEP_ROUNDS : undefined,
@@ -1909,20 +1952,16 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         const provider = getActiveProvider()
         const systemPrompt = card ? buildSystemPrompt(card) : SYSTEM_PROMPT
         const providerMessages = toProviderMessages(messages)
-        /**
-         * 本轮计划：模型、思考、工具、走哪条搜索路径。
-         *
-         * 三条互斥红线全在这个纯函数里（见 requestPlan.ts），
-         * store 只负责照着执行——这样规则可以被单测穷举，
-         * 不必启动流就能验证。
-         */
-        const plan = planRequest({
-          enabled: request.search === true,
-          mode: searchMode,
-          model: initial.model ?? MODEL,
-          thinking: initial.thinking ?? false,
-        })
         const requestTools = serverTools(plan.declareWebSearch)
+        /**
+         * 把计划里的实际值回写到回复上。
+         *
+         * model 可能被内置搜索锁定成 flash、thinking 可能与创建时不同
+         * （比如流开始前用户又切了开关）。不写回的话，界面与续写会
+         * 拿着一个和实际请求不符的模型值——那正是「UI 显示与实际不符」。
+         */
+        reply = { ...reply, model: plan.model, thinking: plan.thinking }
+        updateReply(sessionId, reply)
         const events = provider
           ? toMessageEvents(
               createClient({
@@ -1935,6 +1974,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
                   messages: providerMessages,
                   temperature: undefined,
                   maxTokens: undefined,
+                  // 思考模式显式传，绝不依赖厂商默认值（默认是开启）
+                  thinking: plan.thinking,
                 },
                 controller.signal
               )
@@ -1969,7 +2010,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         trace.request({
           system: systemPrompt,
           providerKind: provider ? provider.kind : 'fallback(anthropic)',
-          providerModel: provider ? provider.model : (initial.model ?? MODEL),
+          // 记的是实际发出去的模型（可能已被内置搜索强制成 flash），
+          // 不是用户配置值——面板上要能看出真实情况
+          providerModel: String(plan.model),
           messages: tracedMessages,
         })
         const blockIndexes = new Map<number, number>()

@@ -120,7 +120,13 @@ export const en = {
     'DeepSeek searches the web server-side. No separate key needed — your chat API key above is reused. Requests in this mode are forced to deepseek-flash with thinking disabled.',
   searchModeNoneDescription: 'No web search at all. The search button will not trigger retrieval.',
   searchForcedModelLabel: 'Forced model in this mode',
-  searchForcedThinkingOff: 'with thinking disabled',
+  searchForcedThinkingBySwitch: 'thinking follows the deep-thinking switch',
+  settingsModel: 'Model',
+  settingsModelHint:
+    'deepseek-v4-pro supports full deep thinking; deepseek-flash is the default fast model.',
+  settingsModelLockedByBuiltin: 'Built-in search always uses deepseek-flash',
+  thinkingSearchHint:
+    'When on, search uses deep-thinking search (multi-step reasoning): slower but more accurate. When off, standard web search.',
   searchNoKey: 'Add a search API key in Settings first',
   searchFailed: 'Search failed, fell back to a normal reply',
   searchSearching: 'Searching…',

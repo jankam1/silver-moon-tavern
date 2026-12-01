@@ -76,8 +76,18 @@ export const createAnthropicCompatibleClient = (provider: LlmProvider): ChatClie
     if (req.temperature !== undefined) {
       body.temperature = req.temperature
     }
+    /**
+     * 思考模式：显式按用户开关传。
+     *
+     * Anthropic 协议里必须写 enabled / disabled 两个值之一——
+     * 不传就是「按服务端默认」，而 DeepSeek 的默认是开启，
+     * 等于用户关不掉。所以这里两个分支都写，不留 undefined。
+     *
+     * 注意：本协议的推理内容走 thinking block（带签名），
+     * 不是 OpenAI 那套 reasoning_content 字段，两者别混。
+     */
     if (provider.supportsReasoning) {
-      body.thinking = { type: 'enabled' }
+      body.thinking = { type: req.thinking ? 'enabled' : 'disabled' }
     }
 
     let response: Response

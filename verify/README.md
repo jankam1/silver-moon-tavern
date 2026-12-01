@@ -37,6 +37,7 @@ verify/
 | `search` | 智能搜索：结果拼装位置、不进 System/历史、两家服务商映射、降级 |
 | `search-providers` | 多 Provider：四模式路由、Key 分存、三条互斥红线、请求计划 |
 | `search-todos` | 互斥守护、none 模式按钮状态、DeepSeek 模型约束、Serper 响应夹具回归 |
+| `model-thinking` | 模型 × 思考 × 搜索模式三维组合、reasoning 按 hasTools 分流 |
 | `b2` | 触发器匹配、存档往返与回滚 |
 | `e2e` | 请求组装：system 里有什么、历史裁剪 |
 | `llm` | provider 抽象层（OpenAI / Anthropic 兼容） |

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { TtsVoice } from './api/speech.js'
+import type { ChatModel } from './api/types.js'
 import {
   createDefaultProvider,
   DEFAULT_PROVIDER_ID,
@@ -10,6 +11,20 @@ import { normalizeLocation, type UserLocation } from './location.js'
 import type { SearchKeys, SearchMode } from './search/providers.js'
 
 export type { SearchKeys, SearchMode } from './search/providers.js'
+
+/**
+ * 默认模型。
+ *
+ * deepseek-flash 是快的那条线，作为默认符合「标准搜索优先」的取舍：
+ * 绝大多数提问不需要多步推理，v4-pro 的完整深度思考留给用户主动开。
+ */
+export const DEFAULT_MODEL: ChatModel = 'deepseek-flash'
+
+/** 可选模型，供设置界面的下拉使用。 */
+export const AVAILABLE_MODELS: { value: ChatModel; label: string }[] = [
+  { value: 'deepseek-flash', label: 'deepseek-flash' },
+  { value: 'deepseek-v4-pro', label: 'deepseek-v4-pro' },
+]
 
 export type Locale = 'zh-CN' | 'en-US'
 
@@ -40,6 +55,14 @@ type Settings = {
   providers: LlmProvider[]
   /** 当前使用的 provider id */
   activeProviderId: string
+  /**
+   * 用户选择的模型。
+   *
+   * 与 provider.model 的关系：provider 是「怎么连」，model 是「用哪个模型」。
+   * 分开存是因为切换搜索模式时要能恢复用户原来的选择——
+   * 内置搜索会临时强制 flash，但那是计划层的覆盖，不该写回这里。
+   */
+  model: ChatModel
   locale: Locale
   themePreference: ThemePreference
   location: UserLocation | null
@@ -57,6 +80,7 @@ const KEYS = {
   apiKey: 'chat-demo:api-key',
   providers: 'chat-demo:providers',
   activeProviderId: 'chat-demo:active-provider',
+  model: 'chat-demo:model',
   locale: 'chat-demo:locale',
   location: 'chat-demo:location',
   themePreference: 'chat-demo:theme-preference',
@@ -124,6 +148,46 @@ const initialThemePreference = (): ThemePreference => {
 
 /** 未保存过时使用服务端默认音色 stella（海星） */
 const initialTtsVoice = (): TtsVoice => (read(KEYS.ttsVoice) === 'tide' ? 'tide' : 'stella')
+
+/**
+ * 读用户选择的模型。
+ *
+ * 三条迁移规则：
+ * - 已存且可识别 → 原样保留；
+ * - 已存但认不出（旧版本残留、手工篡改）→ 回退默认，但**不写回**，
+ *   免得一次误读就把用户配置永久改掉；
+ * - 从没存过 → 若 provider 配置里已有模型，沿用它（那是用户此前的选择），
+ *   否则用默认 deepseek-flash。
+ */
+/**
+ * 解析初始模型（纯函数，便于测试迁移规则）。
+ *
+ * 三条规则：
+ * - saved 可识别 → 原样保留（用户的显式选择优先于一切）；
+ * - saved 非 null 但认不出（旧版本残留、手工篡改）→ 回退默认，
+ *   但**不写回**存储，免得一次误读就把用户配置永久改掉；
+ * - saved 为 null（从没存过）→ 若 provider 配置里已有模型就沿用它
+ *   （那是用户此前的选择），否则用默认。
+ */
+export const resolveInitialModel = (
+  saved: string | null,
+  fallbackFromProvider: string
+): ChatModel => {
+  if (saved === 'deepseek-flash' || saved === 'deepseek-v4-pro') {
+    return saved
+  }
+  if (saved !== null) {
+    return DEFAULT_MODEL
+  }
+  if (fallbackFromProvider === 'deepseek-flash' || fallbackFromProvider === 'deepseek-v4-pro') {
+    return fallbackFromProvider
+  }
+  return DEFAULT_MODEL
+}
+
+/** 读存储里的模型值并解析；模块初始化时用。 */
+const initialModel = (fallbackFromProvider: string): ChatModel =>
+  resolveInitialModel(read(KEYS.model), fallbackFromProvider)
 
 /**
  * 读 provider 与当前选择。
@@ -199,6 +263,9 @@ export const useSettings = create<Settings>(() => ({
     read(KEYS.apiKey),
   providers: initial.providers,
   activeProviderId: initial.activeProviderId,
+  model: initialModel(
+    initial.providers.find((item) => item.id === initial.activeProviderId)?.model ?? ''
+  ),
   locale: initialLocale(),
   location: initialLocation(),
   themePreference: initialThemePreference(),
@@ -286,6 +353,12 @@ export const setSearchApiKey = (apiKey: string, provider?: 'tavily' | 'serper') 
 export const setLocale = (locale: Locale) => {
   write(KEYS.locale, locale)
   useSettings.setState({ locale })
+}
+
+/** 设置用户选择的模型。只在用户主动改时写盘，内置搜索的临时覆盖不碰这里。 */
+export const setModel = (model: ChatModel) => {
+  write(KEYS.model, model)
+  useSettings.setState({ model })
 }
 
 export const setLocation = (value: UserLocation | null) => {

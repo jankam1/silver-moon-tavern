@@ -342,7 +342,7 @@ export const runSearchProvidersVerify = async (): Promise<CheckResult[]> => {
     }))
   )
 
-  // 红线 1：DeepSeek 内置必须强制 flash + 非思考
+  // 红线 1：DeepSeek 内置强制 flash；但思考**不再强制关闭**，跟随用户开关
   const builtinOn = planRequest({
     enabled: true,
     mode: 'deepseek',
@@ -350,8 +350,8 @@ export const runSearchProvidersVerify = async (): Promise<CheckResult[]> => {
     model: 'deepseek-reasoner',
     thinking: true,
   })
-  check('计划（内置）：强制 deepseek-flash', builtinOn.model === BUILTIN_SEARCH_MODEL, builtinOn.model)
-  check('计划（内置）：强制关闭思考', builtinOn.thinking === false)
+  check('计划（内置）：强制 deepseek-flash（模型仍锁定）', builtinOn.model === BUILTIN_SEARCH_MODEL, builtinOn.model)
+  check('计划（内置）：思考跟随用户开关（开启时传 true）', builtinOn.thinking === true)
   check('计划（内置）：声明 deepseek_web_search', builtinOn.declareWebSearch)
   check('计划（内置）：路径标为 builtin', builtinOn.searchPath === 'builtin')
 

@@ -20,14 +20,17 @@ import { useIsMobile } from '../../app/viewport.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { regionCodes, getRegionName, provinces } from '../../services/location.js'
 import {
+  AVAILABLE_MODELS,
   isChineseBrowser,
   setLocale,
   setLocation,
+  setModel,
   setThemePreference,
   setTtsVoice,
   useSettings,
   type ThemePreference,
 } from '../../services/settings.js'
+import { BUILTIN_SEARCH_MODEL } from '../../services/chat/requestPlan.js'
 import { useTranslate, type TranslationKey, type TranslationMessage } from '../../i18n/index.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
@@ -111,6 +114,7 @@ const SettingsContent = ({
           ) : (
             <>
               <ApiKeyField editor={apiKeyEditor} />
+              <ModelSetting />
               <SearchSettingsField />
               <ImportHistory historyImport={historyImport} disabled={historyBusy} />
               <ExportHistory disabled={historyBusy} />
@@ -277,8 +281,49 @@ const LocationSetting = () => {
   )
 }
 
-const LocaleSetting = () => {
+/**
+ * 模型选择器。
+ *
+ * 一条硬规则：DeepSeek 内置搜索模式下禁用，并显示它实际会用的模型。
+ * 内置搜索只承诺 deepseek-flash（Chat Completions 的 deepseek_web_search
+ * 只在这个模型上可用），所以这种模式里让用户选模型是假的——
+ * 他选了也不会生效。禁用 + 显示固定值，比让他选完再被静默覆盖诚实。
+ *
+ * 切回其他模式时自动恢复可选，用户原来选的 deepseek-v4-pro 仍然在
+ * （选择存在 settings.model 里，内置模式的覆盖只发生在计划层，不回写）。
+ */
+const ModelSetting = () => {
   const t = useTranslate()
+  const model = useSettings((state) => state.model)
+  const searchMode = useSettings((state) => state.searchSettings.mode)
+  // 只有「搜索已开启 + 内置模式」才会真正走强制路径，但为了不让用户在
+  // 模式切换时看到选择器反复跳动，这里按模式本身禁用即可
+  const locked = searchMode === 'deepseek'
+  const shown = locked ? BUILTIN_SEARCH_MODEL : model
+
+  return (
+    <SettingCell
+      label={t('settingsModel')}
+      status={null}
+      action={
+        <div className={styles.modelSetting}>
+          <Select
+            ariaLabel={t('settingsModel')}
+            value={shown}
+            disabled={locked}
+            options={AVAILABLE_MODELS.map((item) => ({ value: item.value, label: item.label }))}
+            onChange={setModel}
+          />
+          <div className={styles.modelHint}>
+            {locked ? t('settingsModelLockedByBuiltin') : t('settingsModelHint')}
+          </div>
+        </div>
+      }
+    />
+  )
+}
+
+const LocaleSetting = () => {  const t = useTranslate()
   const locale = useSettings((state) => state.locale)
   return (
     <SettingCell

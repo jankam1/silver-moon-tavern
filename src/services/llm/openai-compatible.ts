@@ -74,7 +74,23 @@ export const createOpenAiCompatibleClient = (provider: LlmProvider): ChatClient 
       stream: true,
       messages: [
         ...(req.system ? [{ role: 'system', content: req.system }] : []),
-        ...req.messages.map((message) => ({ role: message.role, content: message.content })),
+        ...req.messages.map((message) => {
+          /**
+           * reasoning 只在组装层明确给了才带上。
+           *
+           * 这里不做「有就传」的宽松处理：组装层已经按 hasTools 决定过
+           * 该不该带，客户端再自作主张会把那个判断架空。
+           * 字段名用 reasoning_content，与 DeepSeek 的 OpenAI 兼容约定一致。
+           */
+          const out: Record<string, unknown> = {
+            role: message.role,
+            content: message.content,
+          }
+          if (message.reasoning !== undefined) {
+            out.reasoning_content = message.reasoning
+          }
+          return out
+        }),
       ],
     }
     if (req.temperature !== undefined) {
@@ -83,9 +99,16 @@ export const createOpenAiCompatibleClient = (provider: LlmProvider): ChatClient 
     if (req.maxTokens !== undefined) {
       body.max_tokens = req.maxTokens
     }
-    // 支持思考的模型显式打开，避免不同厂商默认值不一致
+    /**
+     * 思考模式：显式按用户开关传，绝不依赖厂商默认值。
+     *
+     * 之前这里是硬编码 enabled: true——那等于无视了用户的关闭操作，
+     * 而且与「不传就是开」的官方默认值叠加，行为完全失控。
+     * 现在只有 provider 声明支持思考时才传这个字段（不支持的厂商收到会报错），
+     * 但传什么值完全由 req.thinking 决定。
+     */
     if (provider.supportsReasoning) {
-      body.reasoning = { enabled: true }
+      body.reasoning = { enabled: req.thinking }
     }
 
     let response: Response

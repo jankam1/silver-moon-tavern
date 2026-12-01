@@ -283,9 +283,48 @@ const toAssistantParam = (
   }
 }
 
+/**
+ * 按 hasTools 决定历史 assistant 的 reasoning 要不要回传。
+ *
+ * 官方规则：请求携带 tools 时，历史 assistant 的 reasoning_content
+ * **必须**回传，否则工具调用上下文不完整；未携带 tools 时不需要，
+ * 而且服务端本就不会把它拼进上下文。
+ *
+ * 所以这里做的是「加或剥」而不是「有就传」：
+ * - hasTools === true：把该轮思考正文挂到 reasoning 字段上；
+ * - hasTools === false：确保不带 reasoning。
+ *
+ * 为什么无工具时必须剥掉——这是缓存友好的正确做法，不是保守：
+ * 思考内容每轮都可能不同，一旦进 messages，[System] + [历史] 这段前缀
+ * 就每轮字节不同，前缀缓存全废。而服务端在没有 tools 时根本不用它，
+ * 传了纯属给自己制造失效。
+ *
+ * 注意两条协议路径的差别：OpenAI 兼容协议用 reasoning_content 字段（这里
+ * 的 reasoning 会被映射过去）；Anthropic 兼容协议用带签名的 thinking block，
+ * 由 toAssistantParam 的 prefix 参数管，不走这个字段。两边互不干扰。
+ */
+const markAssistantReasoning = (
+  param: Extract<MessageParam, { role: 'assistant' }>,
+  reply: AssistantMessage,
+  hasTools: boolean
+): Extract<MessageParam, { role: 'assistant' }> => {
+  if (!hasTools) {
+    // 无工具：确保不带。param 本来就没有这个字段，显式返回是为了表达意图
+    return param
+  }
+  const reasoning = reply.blocks
+    .map((block) => (block.type === 'thinking' ? block.thinking : ''))
+    .join('')
+    .trim()
+  if (!reasoning) {
+    // 这一轮没有思考内容（当时关闭了思考）：没什么可回传的
+    return param
+  }
+  return { ...param, reasoning }
+}
+
 /** 历史中会进入请求上下文的轮次：提问后紧跟可用回答的才保留 */
-export const getContextRounds = (history: Message[]): [UserMessage, AssistantMessage][] => {
-  const rounds: [UserMessage, AssistantMessage][] = []
+export const getContextRounds = (history: Message[]): [UserMessage, AssistantMessage][] => {  const rounds: [UserMessage, AssistantMessage][] = []
   for (let i = 0; i + 1 < history.length; i++) {
     const [user, reply] = [history[i], history[i + 1]]
     if (user.role === 'user' && isUsableReply(reply)) {
@@ -348,7 +387,17 @@ export const toRequestMessages = (
    * 分开传是因为「发出去的」和「存下来的」必须是两份东西。
    */
   questionText?: string,
-  keepRounds?: number
+  keepRounds?: number,
+  /**
+   * 本轮请求是否携带 tools。
+   *
+   * 它决定历史 assistant 的 reasoning 要不要回传，理由见
+   * markAssistantReasoning。默认 false（不带工具），
+   * 调用方必须显式打开——忘传的后果是「本该带的不带」，服务端会缺推理
+   * 上下文；反过来默认 true 则会污染无工具请求的前缀缓存。
+   * 两者都难受，所以这里给最保守的默认并靠测试守住。
+   */
+  hasTools = false
 ): MessageParam[] => {
   const messages: MessageParam[] = []
   // 只带最近 keepRounds 轮原文；更早的轮次不进请求。
@@ -362,7 +411,10 @@ export const toRequestMessages = (
     if (!user.content && toFileBlocks(user.files).length === 0) {
       continue
     }
-    messages.push(toHistoryUserParam(user, reply), toAssistantParam(reply))
+    messages.push(
+      toHistoryUserParam(user, reply),
+      markAssistantReasoning(toAssistantParam(reply), reply, hasTools)
+    )
   }
   messages.push(
     toUserParam(questionText === undefined ? question : { ...question, content: questionText })
@@ -377,7 +429,7 @@ export const toRequestMessages = (
           (block.type === 'thinking' && block.thinking.trim())
       )
     ) {
-      messages.push(assistant)
+      messages.push(markAssistantReasoning(assistant, prefix, hasTools))
     }
   }
   return messages

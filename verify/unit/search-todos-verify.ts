@@ -287,7 +287,7 @@ export const runSearchTodosVerify = async (): Promise<CheckResult[]> => {
     thinking: true,
   })
   check('模型（deepseek）：强制 flash', builtinForced.model === BUILTIN_SEARCH_MODEL, builtinForced.model)
-  check('模型（deepseek）：强制非思考', builtinForced.thinking === false)
+  check('模型（deepseek）：思考跟随用户开关（开启时为 true）', builtinForced.thinking === true)
 
   // 切回其他模式，用户原选择必须恢复
   for (const mode of ['tavily', 'serper'] as SearchMode[]) {

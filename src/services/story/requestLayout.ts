@@ -337,6 +337,7 @@ export const buildRequestMessages = ({
   composedText,
   searchResults,
   searchMode,
+  hasTools,
 }: {
   history: Message[]
   question: UserMessage
@@ -371,6 +372,14 @@ export const buildRequestMessages = ({
    * 两种模式都可能是空，靠「空」推断会把两条路径混成一谈。
    */
   searchMode?: SearchMode
+  /**
+   * 本轮请求是否携带 tools。
+   *
+   * 决定历史 assistant 的 reasoning 要不要回传（见 reply.ts 的分流）。
+   * 由调用方从 planRequest 取，组装层不自己判断——
+   * 「带不带工具」是计划层的决定，两处各算一次迟早会不一致。
+   */
+  hasTools?: boolean
 }): MessageParam[] => {
   const playerInput = question.content ?? ''
   // 只有客户端搜索模式才允许注入搜索结果；其余模式一律清空
@@ -380,5 +389,13 @@ export const buildRequestMessages = ({
     prefix !== undefined
       ? (composedText ?? prefix.latestReminder ?? playerInput)
       : composeTurn(card, playerInput, trigger, env, results)
-  return toRequestMessages(history, question, prefix, thinking ?? false, questionText, keepRounds)
+  return toRequestMessages(
+    history,
+    question,
+    prefix,
+    thinking ?? false,
+    questionText,
+    keepRounds,
+    hasTools ?? false
+  )
 }

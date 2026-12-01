@@ -150,7 +150,8 @@ export const SearchSettingsField = () => {
           <div className={styles.searchForcedModel}>
             <span className={styles.searchForcedLabel}>{t('searchForcedModelLabel')}</span>
             <code className={styles.mono}>{BUILTIN_SEARCH_MODEL}</code>
-            <span className={styles.searchForcedNote}>{t('searchForcedThinkingOff')}</span>
+            {/* 思考已不再强制关闭：开不开由上面的深度思考开关决定 */}
+            <span className={styles.searchForcedNote}>{t('searchForcedThinkingBySwitch')}</span>
           </div>
         ) : null}
 

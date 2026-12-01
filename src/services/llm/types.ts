@@ -33,10 +33,22 @@ export type LlmProvider = {
   supportsReasoning: boolean
 }
 
-/** 对话中的一条消息；role 只保留三种，system 走 ChatRequest.system。 */
+/**
+ * 对话中的一条消息；role 只保留三种，system 走 ChatRequest.system。
+ *
+ * reasoning 字段的用途要分清：
+ * - 请求带 tools 时，历史 assistant 的 reasoning **必须**回传，否则工具调用
+ *   上下文不完整（服务端会认为缺少推理过程）；
+ * - 请求不带 tools 时**不要**回传：服务端本来就不把它拼进上下文，
+ *   回传反而让 messages 每轮字节不同，把前缀缓存打碎。
+ *
+ * 由组装层按 hasTools 决定填不填，这里只提供承载字段。
+ */
 export type LlmMessage = {
   role: 'user' | 'assistant' | 'system'
   content: string
+  /** 仅 OpenAI 协议的 assistant 消息使用；对应 reasoning_content */
+  reasoning?: string
 }
 
 /** 一次对话请求。 */
@@ -46,6 +58,15 @@ export type ChatRequest = {
   messages: LlmMessage[]
   temperature?: number
   maxTokens?: number
+  /**
+   * 是否开启深度思考。
+   *
+   * **必须有显式值，不允许 undefined**：DeepSeek 官方文档明确
+   * 「思考模式默认打开」，不传 thinking 等于开启。如果调用方忘了传，
+   * 用户就会在他没要求的情况下付思考的钱、等更久。
+   * 所以这里声明为非可选，强制每个调用点都想清楚。
+   */
+  thinking: boolean
 }
 
 /** 流式返回的一块内容。 */

@@ -64,6 +64,9 @@ export const compressRounds = async (
         system: COMPRESS_SYSTEM,
         messages: [{ role: 'user', content: buildCompressPrompt(record) }],
         maxTokens: COMPRESS_MAX_TOKENS,
+        // 压缩是纯提取任务：把记录压成 100 字摘要，不需要多步推理。
+        // 开着思考只会让它更慢更贵，还可能把推理过程写进摘要。
+        thinking: false,
       },
       controller.signal
     )) {

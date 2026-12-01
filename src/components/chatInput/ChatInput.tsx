@@ -254,7 +254,13 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               <span>{t('searchSearching')}</span>
             </span>
           ) : null}
-          <Tooltip content={t('deactivatedThinkTooltip')}>
+          <Tooltip
+            content={
+              // 开搜索时，思考开关的含义变了：它从「想深一点」变成
+              // 「用深度思考搜索还是标准联网搜索」，值得单独说明
+              search && !searchButton.disabled ? t('thinkingSearchHint') : t('deactivatedThinkTooltip')
+            }
+          >
             <button
               type="button"
               className={clsx(styles.toggle, thinking && styles.selected)}

@@ -115,7 +115,12 @@ export const zh = {
     '由 DeepSeek 服务端直接联网检索，不需要另外填 Key（复用上面的对话 API Key）。选择此项后，本模式下的请求会强制使用 deepseek-flash 并关闭思考模式。',
   searchModeNoneDescription: '不进行任何联网搜索。搜索按钮点击后不会触发检索。',
   searchForcedModelLabel: '本模式强制使用模型',
-  searchForcedThinkingOff: '并关闭思考模式',
+  searchForcedThinkingBySwitch: '思考模式由深度思考开关决定',
+  settingsModel: '模型',
+  settingsModelHint: 'deepseek-v4-pro 支持完整深度思考；deepseek-flash 为默认快速模型。',
+  settingsModelLockedByBuiltin: '内置搜索固定使用 deepseek-flash',
+  thinkingSearchHint:
+    '开启后，搜索模式下将使用深度思考搜索（多步推理），响应更慢但更准；关闭则使用标准联网搜索。',
   searchNoKey: '请先在设置中填入搜索 API Key',
   searchFailed: '搜索失败，已回退到普通对话',
   searchSearching: '正在搜索…',

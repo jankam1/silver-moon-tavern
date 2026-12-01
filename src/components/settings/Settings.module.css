@@ -375,6 +375,22 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+/* 模型选择器：下拉 + 下方一行说明 */
+.modelSetting {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  max-width: 320px;
+}
+
+.modelHint {
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  text-align: right;
+}
+
 .mono {
   font-family: var(--ds-font-family-code);
   font-size: 12px;

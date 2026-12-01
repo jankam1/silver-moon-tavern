@@ -145,6 +145,12 @@ const SUITES = [
     fn: 'runSearchTodosVerify',
     desc: '互斥守护 / 按钮 / 模型约束',
   },
+  {
+    name: 'model-thinking',
+    module: 'model-thinking-verify',
+    fn: 'runModelThinkingVerify',
+    desc: '模型/思考三维组合 + reasoning 分流',
+  },
   { name: 'b2', module: 'b2-verify', fn: 'runB2Verify', desc: '触发器与存档' },
   { name: 'e2e', module: 'e2e-verify', fn: 'runE2eVerify', desc: '请求组装' },
   { name: 'llm', module: 'llm-verify', fn: 'runLlmVerify', desc: 'provider 抽象层' },

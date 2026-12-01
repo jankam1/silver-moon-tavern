@@ -158,7 +158,17 @@ export type MessageParam =
   /** Chat Engine 扩展角色，位于对应 user 前；需服务端支持 latest_reminder。 */
   | { role: 'latest_reminder'; content: string }
   | { role: 'user'; content: string | (FileBlockParam | TextBlockParam)[] }
-  | { role: 'assistant'; content: AssistantBlockParam[] }
+  | {
+      role: 'assistant'
+      content: AssistantBlockParam[]
+      /**
+       * 历史推理正文，仅 OpenAI 兼容协议使用（映射为 reasoning_content）。
+       *
+       * 只在请求携带 tools 时填：带工具时服务端要求推理过程完整；
+       * 不带工具时服务端不拼它进上下文，填了只会让前缀缓存失效。
+       */
+      reasoning?: string
+    }
 
 /** 开启联网搜索与边想边搜 */
 export type DeepseekWebSearchTool = {
