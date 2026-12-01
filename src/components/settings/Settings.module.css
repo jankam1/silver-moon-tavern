@@ -345,6 +345,31 @@
   color: var(--dsw-alias-brand-text);
 }
 
+/* 保存反馈：贴在 Key 输入框右侧，输入时「保存中…」，落盘后转绿并淡出 */
+.searchKeyStatus {
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+.searchKeyStatusSaved {
+  color: var(--dsw-static-green-500);
+  animation: search-key-saved-fade 2s var(--ds-ease-in-out) forwards;
+}
+
+@keyframes search-key-saved-fade {
+  0%,
+  60% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+  }
+}
+
 .searchKeyLink {
   color: var(--dsw-alias-brand-text);
   text-decoration: none;

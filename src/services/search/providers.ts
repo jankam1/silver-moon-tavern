@@ -258,10 +258,7 @@ export const createNoopAdapter = (): SearchProvider => ({
  *
  * DeepSeek 内置与无搜索都不需要 Key，传进来也不会用。
  */
-export const createSearchProvider = (
-  mode: SearchMode,
-  keys: SearchKeys = {}
-): SearchProvider => {
+export const createSearchProvider = (mode: SearchMode, keys: SearchKeys = {}): SearchProvider => {
   switch (mode) {
     case 'tavily':
       return createTavilyAdapter(keys.tavily ?? '')
@@ -275,8 +272,21 @@ export const createSearchProvider = (
 }
 
 /** 这个模式是否需要用户自己填搜索 Key。 */
-export const needsSearchKey = (mode: SearchMode): boolean =>
-  mode === 'tavily' || mode === 'serper'
+export const needsSearchKey = (mode: SearchMode): boolean => mode === 'tavily' || mode === 'serper'
+
+/**
+ * 面向用户的模式名。
+ *
+ * 提示文案要能指明「缺的是哪一家」的 Key：只写「搜索 API Key」时，
+ * 玩家可能刚在另一个服务商的输入框里填完，看到提示只会更糊涂。
+ * 品牌名不进 i18n 词条，跟设置面板里的下拉项保持同一份写法。
+ */
+export const SEARCH_PROVIDER_NAME: Record<SearchMode, string> = {
+  tavily: 'Tavily',
+  serper: 'Serper.dev',
+  deepseek: 'DeepSeek',
+  none: '',
+}
 
 /**
  * 这个模式是否走「客户端搜索 + 后缀注入」这条路。

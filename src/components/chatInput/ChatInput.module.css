@@ -306,7 +306,7 @@
   white-space: nowrap;
   cursor: pointer;
   user-select: none;
-  transition-property: border, background;
+  transition-property: color, border-color, background-color;
   transition-duration: 0.2s;
 
   &:hover:not(:disabled) {
@@ -326,6 +326,26 @@
     &:hover {
       background-color: var(--dsw-alias-button-ghost-active-hover);
     }
+  }
+}
+
+/*
+ * 搜索按钮的关闭态：灰色边框 + 灰色文字。
+ *
+ * 与深度思考未开启时同属「未启用」，但两者仍要一眼分得清：
+ * 思考是常驻偏好，搜索是「本轮要不要联网」的一次性授权，
+ * 所以关着的时候用更淡的色阶。
+ *
+ * 开启态不再单独写：它直接沿用上面 .selected 的高亮（蓝框、深蓝底、蓝字），
+ * 与深度思考开启时完全一致。
+ */
+.searchToggle:not(.selected) {
+  border-color: var(--dsw-alias-label-caption);
+  color: var(--dsw-alias-label-caption);
+
+  &:hover:not(:disabled) {
+    border-color: var(--dsw-alias-label-secondary);
+    color: var(--dsw-alias-label-secondary);
   }
 }
 

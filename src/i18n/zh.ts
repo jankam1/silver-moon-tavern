@@ -110,6 +110,7 @@ export const zh = {
   searchApiKeyDescription:
     '用于「智能搜索」按钮，{provider} 专为模型检索设计。Key 只保存在本机浏览器里。',
   searchApiKeySaved: '已保存',
+  searchApiKeySaving: '保存中…',
   searchApiKeyGet: '去申请一个 Key →',
   searchModeDeepseekDescription:
     '由 DeepSeek 服务端直接联网检索，不需要另外填 Key（复用上面的对话 API Key）。选择此项后，本模式下的请求会强制使用 deepseek-flash 并关闭思考模式。',
@@ -127,7 +128,7 @@ export const zh = {
   settingsReadUrlBuiltinNote: '内置搜索模式仍会声明搜索工具，思考内容仍需回传。',
   thinkingSearchHint:
     '开启后，搜索模式下将使用深度思考搜索（多步推理），响应更慢但更准；关闭则使用标准联网搜索。',
-  searchNoKey: '请先在设置中填入搜索 API Key',
+  searchNoKey: '请先在设置中填入 {provider} 的 API Key',
   searchFailed: '搜索失败，已回退到普通对话',
   searchSearching: '正在搜索…',
   historyImport: '导入历史对话',
@@ -160,7 +161,6 @@ export const zh = {
   thinkingSwitch: '深度思考',
   deactivatedSearchTooltip: '按需搜索网页',
   search: '智能搜索',
-  searchSeeking: '待搜索',
   searchDisabledInNoneMode: '当前为无搜索模式，请在设置中选择搜索方式',
   uploadFile: '上传文件',
   chatInputStopButtonTooltip: '停止生成',

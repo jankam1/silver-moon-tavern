@@ -1,9 +1,6 @@
-import { useState } from 'react'
-import {
-  setSearchApiKey,
-  setSearchMode,
-  useSettings,
-} from '../../services/settings.js'
+import clsx from 'clsx'
+import { useEffect, useRef, useState } from 'react'
+import { setSearchApiKey, setSearchMode, useSettings } from '../../services/settings.js'
 import { needsSearchKey, type SearchMode } from '../../services/search/providers.js'
 import { BUILTIN_SEARCH_MODEL } from '../../services/chat/requestPlan.js'
 import { useTranslate } from '../../i18n/index.js'
@@ -20,6 +17,10 @@ import styles from './Settings.module.css'
  *
  * Key **按服务商分开存**：切到 Serper 再切回 Tavily，Tavily 的 Key 必须还在。
  * 用户可能两家都有账号，来回切的成本应该只是一次点击。
+ *
+ * 保存方式：**输入即写盘**（防抖），失焦与关闭面板各兜一次底。
+ * 旧版要按 Enter 或点确定才保存，玩家填完直接关掉面板就会丢——
+ * 表现正是「设置里明明填了 Key，发送时却还被拦」。
  */
 
 const MODES: { value: SearchMode; label: string }[] = [
@@ -36,15 +37,18 @@ const PROVIDER_HOME: Partial<Record<SearchMode, string>> = {
 }
 
 /** 当前模式对应的持久化 Key 槽位；deepseek / none 没有槽位。 */
-const keySlotOf = (mode: SearchMode): 'tavily' | 'serper' | null => {
-  if (mode === 'tavily') {
-    return 'tavily'
-  }
-  if (mode === 'serper') {
-    return 'serper'
-  }
-  return null
-}
+type KeySlot = 'tavily' | 'serper'
+
+const keySlotOf = (mode: SearchMode): KeySlot | null =>
+  mode === 'tavily' || mode === 'serper' ? mode : null
+
+/** 防抖窗口：挡住逐字回写，又不至于让「已保存」慢半拍 */
+const SAVE_DELAY_MS = 400
+/** 「已保存」停留多久后淡出（淡出动画在 CSS 里） */
+const SAVED_VISIBLE_MS = 2000
+
+/** 保存反馈：输入中 / 已落盘 / 无 */
+type SaveState = 'idle' | 'saving' | 'saved'
 
 export const SearchSettingsField = () => {
   const t = useTranslate()
@@ -54,22 +58,72 @@ export const SearchSettingsField = () => {
   const currentKey = slot ? (searchSettings.keys[slot] ?? '') : ''
   const [draft, setDraft] = useState(currentKey)
   const [editing, setEditing] = useState(false)
-  const [saved, setSaved] = useState(false)
+  const [saveState, setSaveState] = useState<SaveState>('idle')
+
+  /** 防抖保存与「已保存」淡出各用一个计时器，卸载时要一并清掉 */
+  const saveTimer = useRef(0)
+  const idleTimer = useRef(0)
+  /** 挂着还没落盘的输入；失焦、切模式、关面板时拿它兜底 */
+  const pending = useRef<{ value: string; slot: KeySlot } | null>(null)
+
+  const clearTimers = () => {
+    window.clearTimeout(saveTimer.current)
+    window.clearTimeout(idleTimer.current)
+    saveTimer.current = 0
+    idleTimer.current = 0
+  }
+
+  const markSaved = () => {
+    window.clearTimeout(idleTimer.current)
+    setSaveState('saved')
+    idleTimer.current = window.setTimeout(() => setSaveState('idle'), SAVED_VISIBLE_MS)
+  }
+
+  /**
+   * 把挂起的输入写进 store 与 localStorage。
+   *
+   * pending 为空说明没有新内容，此时什么都不做——
+   * 光是把光标挪进输入框又挪出去，不该闪一下「已保存」。
+   */
+  const flush = () => {
+    window.clearTimeout(saveTimer.current)
+    saveTimer.current = 0
+    const target = pending.current
+    pending.current = null
+    if (!target) {
+      return
+    }
+    setSearchApiKey(target.value.trim(), target.slot)
+    markSaved()
+  }
+
+  /** 输入即保存：先排队，防抖窗口到点统一落盘 */
+  const schedule = (value: string, target: KeySlot) => {
+    pending.current = { value, slot: target }
+    setSaveState('saving')
+    window.clearTimeout(idleTimer.current)
+    window.clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(flush, SAVE_DELAY_MS)
+  }
+
+  /**
+   * 面板被直接关掉时输入框不会触发 blur，这里是最后一道兜底。
+   * 少了它，「填完 Key 立刻关面板」又会被丢掉——那正是要修的 bug 本身。
+   */
+  useEffect(
+    () => () => {
+      const target = pending.current
+      if (target) {
+        setSearchApiKey(target.value.trim(), target.slot)
+      }
+      window.clearTimeout(saveTimer.current)
+      window.clearTimeout(idleTimer.current)
+    },
+    []
+  )
 
   const showInput = needsSearchKey(mode) && (!currentKey || editing)
   const home = PROVIDER_HOME[mode]
-
-  const commit = () => {
-    // 显式指定写哪个槽位：切换下拉时 mode 可能刚变，
-    // 靠「当前 mode」推断会把 Key 写进前一个服务商
-    if (slot) {
-      setSearchApiKey(draft.trim(), slot)
-    }
-    setEditing(false)
-    setSaved(true)
-    // 只做一次轻提示，下次输入时清掉
-    window.setTimeout(() => setSaved(false), 2000)
-  }
 
   return (
     <div className={styles.cell}>
@@ -82,12 +136,15 @@ export const SearchSettingsField = () => {
             options={MODES}
             className={styles.searchProvider}
             onChange={(value) => {
+              // 先把还在防抖里的输入写进旧槽位，再换服务商：
+              // 换完之后 slot 变了，再落盘就会写进另一家的 Key 里
+              flush()
               setSearchMode(value)
-              // 换服务商后输入框要显示它自己那把 Key
               const nextSlot = keySlotOf(value)
               setDraft(nextSlot ? (useSettings.getState().searchSettings.keys[nextSlot] ?? '') : '')
               setEditing(false)
-              setSaved(false)
+              clearTimers()
+              setSaveState('idle')
             }}
           />
           {/* DeepSeek 内置与无搜索都不需要搜索 Key，不显示输入框 */}
@@ -101,12 +158,30 @@ export const SearchSettingsField = () => {
                 placeholder={t('searchApiKeyPlaceholder')}
                 value={draft}
                 onChange={(event) => {
-                  setDraft(event.target.value)
-                  setSaved(false)
+                  const { value } = event.target
+                  setDraft(value)
+                  // 输入期间必须保持输入框可见：Key 一写进 store，
+                  // currentKey 就非空，掩码会把正在打字的框顶掉
+                  setEditing(true)
+                  if (slot) {
+                    schedule(value, slot)
+                  }
+                }}
+                onBlur={() => {
+                  // 失焦是「最后的值一定落盘」的兜底
+                  const value = pending.current?.value ?? draft
+                  flush()
+                  if (value.trim()) {
+                    setEditing(false)
+                  }
                 }}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                    commit()
+                    event.preventDefault()
+                    flush()
+                    if (draft.trim()) {
+                      setEditing(false)
+                    }
                   }
                 }}
               />
@@ -117,6 +192,8 @@ export const SearchSettingsField = () => {
                 onClick={() => {
                   setDraft(currentKey)
                   setEditing(true)
+                  pending.current = null
+                  setSaveState('idle')
                 }}
               >
                 <span>{'*'.repeat(Math.min(currentKey.length, 32))}</span>
@@ -124,19 +201,29 @@ export const SearchSettingsField = () => {
               </button>
             )
           ) : null}
+          {/* 保存反馈：输入时「保存中…」，落盘后绿色「已保存」并淡出 */}
+          {saveState === 'idle' ? null : (
+            <span
+              role="status"
+              className={clsx(
+                styles.searchKeyStatus,
+                saveState === 'saved' && styles.searchKeyStatusSaved
+              )}
+            >
+              {saveState === 'saved' ? t('searchApiKeySaved') : t('searchApiKeySaving')}
+            </span>
+          )}
         </div>
 
         {/* 当前模式的说明：说清它搜不搜、要什么 Key、有什么限制 */}
         <div className={styles.description}>
-          {saved
-            ? t('searchApiKeySaved')
-            : mode === 'deepseek'
-              ? t('searchModeDeepseekDescription')
-              : mode === 'none'
-                ? t('searchModeNoneDescription')
-                : t('searchApiKeyDescription', {
-                    provider: MODES.find((item) => item.value === mode)?.label ?? '',
-                  })}
+          {mode === 'deepseek'
+            ? t('searchModeDeepseekDescription')
+            : mode === 'none'
+              ? t('searchModeNoneDescription')
+              : t('searchApiKeyDescription', {
+                  provider: MODES.find((item) => item.value === mode)?.label ?? '',
+                })}
         </div>
 
         {/*

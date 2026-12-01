@@ -18,7 +18,8 @@ import {
   TAG,
 } from '../../src/services/story/requestLayout.js'
 import { planRequest, BUILTIN_SEARCH_MODEL } from '../../src/services/chat/requestPlan.js'
-import { searchButtonState, shouldWarnModelOverride } from '../../src/services/search/uiState.js'
+import { canSearch, searchButtonState, shouldWarnModelOverride } from '../../src/services/search/uiState.js'
+import { setSearchApiKey, setSearchMode, useSettings } from '../../src/services/settings.js'
 import {
   createSerperAdapter,
   createTavilyAdapter,
@@ -251,6 +252,61 @@ export const runSearchTodosVerify = async (): Promise<CheckResult[]> => {
     check(`按钮（${mode}，已开）：高亮`, on.active)
     check(`按钮（${mode}，已开）：无禁用提示`, on.hintKey === null)
   }
+
+  // ==================== 任务 2.1：统一的 canSearch 判定 ====================
+  //
+  // 按钮和发送拦截共用这一个函数。任何一边另写一套判断，
+  // 都会再次出现「按钮说能搜、发送说没 Key」的自相矛盾。
+  check('canSearch（none）：不需要 Key，判为真', canSearch({ mode: 'none', keys: {} }))
+  check('canSearch（deepseek）：复用对话 Key，判为真', canSearch({ mode: 'deepseek', keys: {} }))
+
+  check('canSearch（tavily，没填）：假', !canSearch({ mode: 'tavily', keys: {} }))
+  check('canSearch（tavily，只剩空白）：假', !canSearch({ mode: 'tavily', keys: { tavily: '   ' } }))
+  check('canSearch（tavily，填了）：真', canSearch({ mode: 'tavily', keys: { tavily: 'tvly-abc' } }))
+  check('canSearch（serper，没填）：假', !canSearch({ mode: 'serper', keys: {} }))
+  check('canSearch（serper，填了）：真', canSearch({ mode: 'serper', keys: { serper: 's-abc' } }))
+
+  // 按当前模式取槽位：只有 tavily 的 Key、模式却切到 serper 时必须判成没配。
+  // 写死 keys.tavily 的旧实现会在这里判成「有 Key」，然后拿它去请求 Serper。
+  check(
+    'canSearch（切到 serper 后不误用 tavily 的 Key）',
+    !canSearch({ mode: 'serper', keys: { tavily: 'tvly-abc' } })
+  )
+  check(
+    'canSearch（切回 tavily 仍认自己那把 Key）',
+    canSearch({ mode: 'tavily', keys: { tavily: 'tvly-abc', serper: '' } })
+  )
+
+  // 缺 Key 时按钮不该禁用：按不动的按钮更像坏了，点了提示去哪填更好
+  const missingKey = searchButtonState({ enabled: false, mode: 'serper', keys: {} })
+  check('按钮（serper 缺 Key）：仍可点', !missingKey.disabled)
+  check('按钮（serper 缺 Key）：canSearch 为假', missingKey.canSearch === false)
+  check('按钮（serper 缺 Key）：不高亮', !missingKey.active)
+  const withKey = searchButtonState({ enabled: true, mode: 'serper', keys: { serper: 's-abc' } })
+  check('按钮（serper 有 Key，已开）：可搜且高亮', withKey.canSearch && withKey.active)
+
+  // ==================== 任务 2.2：写入 store 立刻生效 ====================
+  //
+  // 「填了 Key 但发送时仍被拦截」的根因是设置面板没把输入写进 store。
+  // 这里直接验证写入路径：写完立刻用 canSearch 判，必须为真，
+  // 不需要任何「提交」「确认」动作参与。
+  const originalMode = useSettings.getState().searchSettings.mode
+  setSearchMode('serper')
+  setSearchApiKey('serper-test-key', 'serper')
+  const afterWrite = useSettings.getState().searchSettings
+  check(
+    '写入 serper Key 后：canSearch 立刻为真',
+    canSearch({ mode: afterWrite.mode, keys: afterWrite.keys })
+  )
+  check('写入 serper Key 后：值落在 serper 槽位', afterWrite.keys.serper === 'serper-test-key')
+
+  setSearchApiKey('', 'serper')
+  const afterClear = useSettings.getState().searchSettings
+  check(
+    '清空 serper Key 后：canSearch 立刻为假',
+    !canSearch({ mode: afterClear.mode, keys: afterClear.keys })
+  )
+  setSearchMode(originalMode)
 
   // ==================== 任务 3：Serper 真实响应的映射回归 ====================
   //

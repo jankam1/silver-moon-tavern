@@ -8,9 +8,9 @@ import {
   IconStopFill16,
   IconThinkOutline14,
 } from '../base/icons.js'
-import { getSearchApiKey, setSearch, setThinking, useSettings } from '../../services/settings.js'
-import { needsSearchKey } from '../../services/search/providers.js'
-import { searchButtonState } from '../../services/search/uiState.js'
+import { setSearch, setThinking, useSettings } from '../../services/settings.js'
+import { SEARCH_PROVIDER_NAME, type SearchMode } from '../../services/search/providers.js'
+import { canSearch, searchButtonState } from '../../services/search/uiState.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
 import {
@@ -37,6 +37,13 @@ import { Spectrum } from './Spectrum.js'
 import { useTranslate } from '../../i18n/index.js'
 import styles from './ChatInput.module.css'
 
+/** 缺 Key 时的提示：指明是哪一家，玩家不用猜自己填错了哪一格 */
+const searchNoKeyMessage = (mode: SearchMode) => ({
+  key: 'searchNoKey' as const,
+  type: 'error' as const,
+  params: { provider: SEARCH_PROVIDER_NAME[mode] },
+})
+
 /** 输入框：自适应高度的文本框 + 文件 + 深度思考与智能搜索开关 + 语音输入 + 发送 / 停止 */
 export const ChatInput = memo(function ChatInput({ sessionId }: { sessionId: string | null }) {
   // 切换目标时释放录音、转写和 DOM 状态；文字与附件由草稿服务保留。
@@ -57,13 +64,15 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
   const searchMode = useSettings((state) => state.searchSettings.mode)
+  const searchKeys = useSettings((state) => state.searchSettings.keys)
   /**
    * 搜索按钮的呈现状态。
    *
-   * 判定抽在 searchButtonState 里，这样「none 模式禁用」这类规则
-   * 可以被单测覆盖，不必靠人眼看界面。
+   * 判定抽在 searchButtonState / canSearch 里，这样「none 模式禁用」
+   * 「缺 Key 不能搜」这些规则可以被单测覆盖，不必靠人眼看界面；
+   * 发送前的拦截也走同一个 canSearch，避免按钮与拦截各说各话。
    */
-  const searchButton = searchButtonState({ enabled: search, mode: searchMode })
+  const searchButton = searchButtonState({ enabled: search, mode: searchMode, keys: searchKeys })
   const searchDisabled = searchButton.disabled
 
   /**
@@ -170,15 +179,20 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
       return
     }
     /**
-     * 开了智能搜索却没配 Key：拦下来提示，别让请求白跑一趟。
+     * 开了智能搜索却没有可用的 Key：拦下来提示，别让请求白跑一趟。
      *
-     * 只有 Tavily / Serper 需要自己的 Key。DeepSeek 内置复用对话 Key，
-     * 无搜索模式根本不搜——这两种都不该被这条拦住。
+     * 这里**从 store 现取**，不用渲染时闭包里的 search / mode / keys：
+     * 玩家在设置面板里填完 Key、关掉面板、立刻点发送时，闭包可能还停在
+     * 填 Key 之前那一帧，于是明明填了却被判成没填——「填了 Key 还拦截」
+     * 就是这么来的。判定统一走 canSearch，按钮与拦截不会各说各话。
      *
-     * 判断放在「已经确认有内容要发」之后：空输入点发送不该弹这个提示。
+     * 放在「已经确认有内容要发」之后：空输入点发送不该弹这个提示。
      */
-    if (search && needsSearchKey(searchMode) && !getSearchApiKey().trim()) {
-      showToast({ key: 'searchNoKey', type: 'error' })
+    const settings = useSettings.getState()
+    const { mode, keys } = settings.searchSettings
+    const wantsSearch = settings.search
+    if (wantsSearch && !canSearch({ mode, keys })) {
+      showToast(searchNoKeyMessage(mode))
       return
     }
     // 文本与上传完成态由提交动作读取最新快照，不使用上一次渲染的草稿。
@@ -186,7 +200,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
       return
     }
     // 发送成功后关掉搜索：它是「下一句要联网」的一次性授权，不是常驻开关
-    if (search) {
+    if (wantsSearch) {
       setSearch(false)
     }
     stopReadAloud()
@@ -258,7 +272,9 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
             content={
               // 开搜索时，思考开关的含义变了：它从「想深一点」变成
               // 「用深度思考搜索还是标准联网搜索」，值得单独说明
-              search && !searchButton.disabled ? t('thinkingSearchHint') : t('deactivatedThinkTooltip')
+              search && !searchButton.disabled
+                ? t('thinkingSearchHint')
+                : t('deactivatedThinkTooltip')
             }
           >
             <button
@@ -274,30 +290,47 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           </Tooltip>
           {/*
             搜索按钮。
+
+            文案始终是「智能搜索」：开/关只靠颜色区分。
+            上一版把它改成「待搜索」，玩家看到的是一次状态变更的通知，
+            而不是一个开关——按钮该一直叫同一个名字。
+
             none 模式下直接禁用：点了会高亮却不发生任何事，玩家会困惑
             是不是坏了。禁用 + tooltip 说清原因，比事后弹提示更早解决问题。
+            缺 Key 时不禁用，点击时提示去哪填——按不动的按钮更像坏了。
           */}
           <Tooltip
             content={
               searchButton.hintKey === 'searchDisabledInNoneMode'
                 ? t('searchDisabledInNoneMode')
-                : t('deactivatedSearchTooltip')
+                : searchButton.canSearch
+                  ? t('deactivatedSearchTooltip')
+                  : t('searchNoKey', { provider: SEARCH_PROVIDER_NAME[searchMode] })
             }
           >
             <button
               type="button"
-              className={clsx(styles.toggle, searchButton.active && styles.selected)}
+              className={clsx(
+                styles.toggle,
+                styles.searchToggle,
+                searchButton.active && styles.selected
+              )}
               aria-label={t('search')}
               aria-pressed={searchButton.active}
               aria-disabled={searchButton.disabled}
               disabled={searchButton.disabled}
-              // 搜索是一次性授权：激活后下一句发送就会联网，发完自动复位
-              onClick={() => setSearch(!search)}
+              // 搜索是一次性授权：激活后下一句发送就会联网，发完自动复位。
+              // 缺 Key 时不打开开关——亮着却搜不了，比压着不亮更糟。
+              onClick={() => {
+                if (!searchButton.canSearch) {
+                  showToast(searchNoKeyMessage(searchMode))
+                  return
+                }
+                setSearch(!searchButton.active)
+              }}
             >
               <IconGlobeLanguageOutline14 />
-              <span className={styles.toggleLabel}>
-                {searchButton.active ? t('searchSeeking') : t('search')}
-              </span>
+              <span className={styles.toggleLabel}>{t('search')}</span>
             </button>
           </Tooltip>
         </div>

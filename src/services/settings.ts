@@ -1,14 +1,11 @@
 import { create } from 'zustand'
 import type { TtsVoice } from './api/speech.js'
 import type { ChatModel } from './api/types.js'
-import {
-  createDefaultProvider,
-  DEFAULT_PROVIDER_ID,
-  normalizeProviders,
-} from './llm/defaults.js'
+import { createDefaultProvider, DEFAULT_PROVIDER_ID, normalizeProviders } from './llm/defaults.js'
 import type { LlmProvider } from './llm/types.js'
 import { normalizeLocation, type UserLocation } from './location.js'
 import type { SearchKeys, SearchMode } from './search/providers.js'
+import { canSearch } from './search/uiState.js'
 
 export type { SearchKeys, SearchMode } from './search/providers.js'
 
@@ -264,9 +261,7 @@ const initialSearchSettings = (): SearchSettings => {
    */
   const raw = saved.mode ?? saved.provider
   const mode: SearchMode =
-    raw === 'serper' || raw === 'deepseek' || raw === 'none' || raw === 'tavily'
-      ? raw
-      : 'tavily'
+    raw === 'serper' || raw === 'deepseek' || raw === 'none' || raw === 'tavily' ? raw : 'tavily'
   return {
     mode,
     keys: {
@@ -312,40 +307,29 @@ export const getSearchMode = (): SearchMode => useSettings.getState().searchSett
  *
  * DeepSeek 内置与 none 都不需要搜索 Key，返回空串——
  * 前者复用对话那套 API Key，后者根本不搜。
+ *
+ * 「有没有 Key」请用 canSearch 判断，不要拿这个函数的返回值当结论：
+ * 它只回答「这个槽位里是什么」，不回答「缺了算不算问题」。
  */
 export const getSearchApiKey = (): string => {
   const { mode, keys } = useSettings.getState().searchSettings
-  if (mode === 'tavily') {
-    return keys.tavily ?? ''
+  if (mode !== 'tavily' && mode !== 'serper') {
+    return ''
   }
-  if (mode === 'serper') {
-    return keys.serper ?? ''
-  }
-  return ''
+  return keys[mode] ?? ''
 }
 
 /**
- * 搜索是否可用。
+ * 搜索是否可用：开关打开，且当前模式的 Key 配好了。
  *
- * 三种真搜索各不相同：
- * - tavily / serper 要自己的 Key；
- * - deepseek 复用对话用的 API Key，没有那个才是真不可用；
- * - none 永远「可用」——它本来就不搜，不该被判成配置缺失。
+ * Key 的判断统一走 canSearch，不在这里另写一套。
+ * 两处各判一次的最后一次结果是：界面说能搜，发送时说没 Key。
  */
 export const isSearchReady = (): boolean => {
   const state = useSettings.getState()
-  if (!state.search) {
-    return false
-  }
-  const mode = state.searchSettings.mode
-  if (mode === 'deepseek') {
-    // 复用对话 Key：有它就行
-    return Boolean(getActiveProvider()?.apiKey.trim())
-  }
-  if (mode === 'none') {
-    return true
-  }
-  return getSearchApiKey().trim() !== ''
+  return (
+    state.search && canSearch({ mode: state.searchSettings.mode, keys: state.searchSettings.keys })
+  )
 }
 
 /** 切换搜索模式；Key 按服务商分开存，切回来还是原来那把。 */
