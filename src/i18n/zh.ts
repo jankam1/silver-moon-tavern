@@ -129,6 +129,8 @@ export const zh = {
   settingsPromptSaved: '已保存',
   settingsPromptCacheHint:
     '修改提示词将在下个对话生效，同一会话内保持稳定以命中缓存。',
+  settingsPromptCardNote:
+    '文字游戏模式下，绑定故事卡的对话以设定库里该卡的「系统提示」为准；这里的正文只用于没有绑定卡片的对话。',
   settingsReadUrl: '读取链接',
   settingsOn: '已开启',
   settingsOff: '已关闭',

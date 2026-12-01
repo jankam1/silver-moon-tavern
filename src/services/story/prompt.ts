@@ -488,17 +488,19 @@ export const buildCardPrompt = (card: StoryCard): string => {
 /**
  * 最终注入请求 system 字段的文本。
  *
- * 组成：
- * - **基础**：用户在设置里保存的模板（按当前模式取 tavern / chat）；
- * - **附加**：仅「文字游戏模式 + 绑定了故事卡」时，再接上卡片的静态段。
+ * 三条路径，互斥：
+ * - 聊天模式：只用设置里的 chat 正文，故事卡完全不参与；
+ * - 文字游戏 + 绑了卡片：**只用卡片自己的静态段**（设定库的「系统提示」页）；
+ * - 文字游戏 + 没绑定卡片：用设置里的 tavern 正文。
  *
- * 为什么卡片段可以在 System 里：它是用户自己写的设定，同一会话内逐字节
- * 稳定；不接的话，跑团模式只剩一段空泛的总则，世界/规则/角色全都丢了。
- * 而 memory / worldbook / 时间这些**每轮都可能变**的内容一律不进这里，
- * 它们走本轮 user 消息的后缀（见 buildDynamicParts）。
+ * 为什么绑定卡片时不再前置设置里的正文：
+ * 卡片的「身份与总则」段和设置里的默认文本本来就是同一份（DEFAULT_ROLE_PROMPT），
+ * 拼在一起等于让模型把总则读两遍；更要紧的是，玩家一旦在设置里改了这段，
+ * 就会和卡片里那一段直接打架——两套「你是谁」互相覆盖，行为不可预期。
+ * 设定库才是跑团提示的唯一来源，设置里的正文只服务没有卡片的对话。
  *
- * 换句话说：这个函数的输入只来自「设置」和「卡片」，绝不来自请求时刻。
- * 同一份配置在一轮对话里被调用几次，得到的都是同一串字节——前缀缓存才命中。
+ * 缓存红线不变：这里的所有输入都只来自「设置」和「卡片」，全是静态内容；
+ * memory / worldbook / 时间这些逐轮变化的东西一律走本轮 user 后缀。
  */
 export const buildSystemPrompt = ({
   card,
@@ -510,12 +512,10 @@ export const buildSystemPrompt = ({
   /** 用户保存的两种模板；缺字段时回落到内置默认 */
   custom?: Partial<Record<PromptMode, string>>
 }): string => {
-  const base = (custom?.[mode] ?? DEFAULT_PROMPTS[mode]).trim()
-  if (mode !== 'tavern' || !card) {
-    return base
+  if (mode === 'tavern' && card) {
+    return buildCardPrompt(card)
   }
-  const cardPart = buildCardPrompt(card)
-  return [base, cardPart].filter(Boolean).join('\n\n')
+  return (custom?.[mode] ?? DEFAULT_PROMPTS[mode]).trim()
 }
 
 /**

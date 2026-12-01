@@ -121,7 +121,13 @@ export const PromptSetting = () => {
         onBlur={flush}
       />
       <div className={styles.promptFooter}>
-        <span className={styles.promptHint}>{t('settingsPromptCacheHint')}</span>
+        <div className={styles.promptNotes}>
+          {/* 文字游戏模式的正文只服务「没有绑定卡片」的对话，绑卡后以设定库为准 */}
+          {mode === 'tavern' ? (
+            <span className={styles.promptHint}>{t('settingsPromptCardNote')}</span>
+          ) : null}
+          <span className={styles.promptHint}>{t('settingsPromptCacheHint')}</span>
+        </div>
         <div className={styles.promptActions}>
           {saveState === 'idle' ? null : (
             <span

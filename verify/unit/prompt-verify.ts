@@ -436,8 +436,14 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
 
   const tavernWithCard = buildSystemPrompt({ mode: 'tavern', custom, card })
   check(
-    '提示词：tavern + 卡片 = 自定义正文 + 卡片静态段',
-    tavernWithCard.startsWith(tavernText) && tavernWithCard.includes('三座城邦共用一个枯竭的水源')
+    '提示词：tavern + 绑定卡片时只用卡片静态段（不重复设置里的正文）',
+    tavernWithCard === buildCardPrompt(card) && !tavernWithCard.startsWith(tavernText),
+    tavernWithCard.slice(0, 40)
+  )
+  check(
+    '提示词：绑定卡片时「身份与总则」只出现一次',
+    tavernWithCard.split('【身份与总则】').length - 1 === 1,
+    String(tavernWithCard.split('【身份与总则】').length - 1)
   )
   const chatWithCard = buildSystemPrompt({ mode: 'chat', custom, card })
   check(

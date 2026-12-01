@@ -135,6 +135,8 @@ export const en = {
   settingsPromptSaved: 'Saved',
   settingsPromptCacheHint:
     'Changes take effect on the next turn; within a conversation the prompt stays stable to keep the cache hits.',
+  settingsPromptCardNote:
+    'In text-adventure mode, chats bound to a story card use that card\'s system prompt from the library; the text here only applies to chats without a card.',
   settingsReadUrl: 'Read links',
   settingsOn: 'On',
   settingsOff: 'Off',

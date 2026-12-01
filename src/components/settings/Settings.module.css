@@ -426,6 +426,15 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+/* 左侧可能有两行说明（绑卡提示 + 缓存提示），右侧是操作按钮 */
+.promptNotes {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .promptActions {
   display: flex;
   align-items: center;
