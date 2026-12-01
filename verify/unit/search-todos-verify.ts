@@ -56,13 +56,19 @@ const makeCard = (): StoryCard => {
 }
 
 /**
- * 复刻 store 里的 tools 拼装，用来断言互斥。
+ * 复刻 store 里的 tools 拼装，用来断言互斥与裁剪。
  *
  * store 里的 serverTools 是私有函数；这里按同一规则重建一份，
  * 并断言它与 planRequest 的输出一致——两者任何一方改坏都会被这条抓到。
+ *
+ * 两个参数分开，因为来源不同：builtinSearch 来自搜索模式，
+ * readUrl 来自用户设置。
  */
-const buildTools = (declareWebSearch: boolean): { type: string }[] => {
-  const tools: { type: string }[] = [{ type: 'deepseek_read_url' }]
+const buildTools = (declareWebSearch: boolean, readUrl = true): { type: string }[] => {
+  const tools: { type: string }[] = []
+  if (readUrl) {
+    tools.push({ type: 'deepseek_read_url' })
+  }
   if (declareWebSearch) {
     tools.push({ type: 'deepseek_web_search' })
   }
@@ -120,6 +126,68 @@ export const runSearchTodosVerify = async (): Promise<CheckResult[]> => {
     builtinTools.some((tool) => tool.type === 'deepseek_web_search'),
     JSON.stringify(builtinTools)
   )
+
+  // ---------- read_url 开关裁剪 ----------
+  //
+  // 关掉 read_url 是本次改动的核心：它让 hasTools 真的能变成 false，
+  // 从而让 reasoning 剥离路径在生产中可达。
+  for (const mode of ALL) {
+    const onPlan = planRequest({
+      enabled: true,
+      mode,
+      model: 'deepseek-flash',
+      thinking: false,
+      readUrlEnabled: true,
+    })
+    const offPlan = planRequest({
+      enabled: true,
+      mode,
+      model: 'deepseek-flash',
+      thinking: false,
+      readUrlEnabled: false,
+    })
+    const onTools = buildTools(onPlan.declareWebSearch, onPlan.declareReadUrl)
+    const offTools = buildTools(offPlan.declareWebSearch, offPlan.declareReadUrl)
+
+    check(
+      `裁剪（${mode}）：read_url 开时请求体含 deepseek_read_url`,
+      onTools.some((tool) => tool.type === 'deepseek_read_url'),
+      JSON.stringify(onTools)
+    )
+    check(
+      `裁剪（${mode}）：read_url 关时请求体不含 deepseek_read_url`,
+      !offTools.some((tool) => tool.type === 'deepseek_read_url'),
+      JSON.stringify(offTools)
+    )
+    // web_search 的声明只看模式，不受 read_url 影响
+    check(
+      `裁剪（${mode}）：web_search 声明不受 read_url 开关影响`,
+      onTools.some((tool) => tool.type === 'deepseek_web_search') ===
+        offTools.some((tool) => tool.type === 'deepseek_web_search')
+    )
+  }
+
+  // deepseek 模式下即使关掉 read_url，tools 仍非空（含 web_search）
+  const deepseekNoReadUrl = buildTools(
+    planRequest({
+      enabled: true,
+      mode: 'deepseek',
+      model: 'deepseek-flash',
+      thinking: false,
+      readUrlEnabled: false,
+    }).declareWebSearch,
+    false
+  )
+  check(
+    '裁剪（deepseek + 关 read_url）：tools 仍含 web_search',
+    deepseekNoReadUrl.some((tool) => tool.type === 'deepseek_web_search'),
+    JSON.stringify(deepseekNoReadUrl)
+  )
+  check('裁剪（deepseek + 关 read_url）：tools 非空（所以 hasTools 为 true）', deepseekNoReadUrl.length > 0)
+
+  // 一个工具都没有时应该是空数组 —— store 会据此省略整个 tools 字段
+  const noToolsAtAll = buildTools(false, false)
+  check('裁剪（无搜索 + 关 read_url）：tools 为空数组', noToolsAtAll.length === 0, JSON.stringify(noToolsAtAll))
 
   // 全局不变量：任何时候都不会「客户端搜索 + 服务端搜索」同时生效
   const matrix = ALL.flatMap((mode) =>

@@ -115,16 +115,27 @@ const FILE_RETRY_BASE_DELAY = 1000
 /**
  * 请求体里的工具声明。
  *
- * `builtinSearch` 为 true 时才声明 deepseek_web_search——也就是只有
- * 「DeepSeek 内置搜索」模式会带上它。Tavily / Serper 模式虽然也开了搜索，
- * 但结果由客户端自己拼进消息，再声明服务端搜索工具会让模型重复搜一遍。
+ * 两个开关分开传，因为它们的来源不同：
+ * - `builtinSearch` 来自搜索模式（只有 DeepSeek 内置要声明 web_search）；
+ * - `readUrl` 来自用户设置（可以不声明，换取更稳的缓存）。
  *
- * 阅读链接始终开启：它不依赖搜索模式，读的是本轮消息里的链接。
+ * 两个都不声明时返回**空数组**而不是省略字段——调用方据此判断
+ * 要不要带 tools 参数（空数组带上去在某些网关会被当成「无工具」，
+ * 在另一些那儿又会被当成「声明了空列表」，不如干脆不传）。
+ *
+ * 注意这里的判断与 planRequest 里的 declareReadUrl / declareWebSearch
+ * 是同一套规则的两处实现。之所以没直接复用 plan 的字段，是因为
+ * serverTools 也服务于一些不走 plan 的调用点；两边一致性由
+ * requestPlan 的测试与 store 的集成测试共同守住。
  */
-const serverTools = (builtinSearch: boolean): CreateMessageRequest['tools'] => {
-  const tools: CreateMessageRequest['tools'] = [
-    { type: 'deepseek_read_url', name: 'deepseek_read_url' },
-  ]
+const serverTools = (
+  builtinSearch: boolean,
+  readUrl: boolean
+): NonNullable<CreateMessageRequest['tools']> => {
+  const tools: NonNullable<CreateMessageRequest['tools']> = []
+  if (readUrl) {
+    tools.push({ type: 'deepseek_read_url', name: 'deepseek_read_url' })
+  }
   if (builtinSearch) {
     tools.push({ type: 'deepseek_web_search', name: 'deepseek_web_search' })
   }
@@ -1909,6 +1920,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           mode: searchMode,
           model: useSettings.getState().model ?? FALLBACK_MODEL,
           thinking: initial.thinking ?? useSettings.getState().thinking,
+          readUrlEnabled: useSettings.getState().readUrlEnabled,
         })
         // 具体规则集中在 buildRequestMessages，这里不重复一遍。
         const messages = buildRequestMessages({
@@ -1952,7 +1964,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         const provider = getActiveProvider()
         const systemPrompt = card ? buildSystemPrompt(card) : SYSTEM_PROMPT
         const providerMessages = toProviderMessages(messages)
-        const requestTools = serverTools(plan.declareWebSearch)
+        const requestTools = serverTools(plan.declareWebSearch, plan.declareReadUrl)
         /**
          * 把计划里的实际值回写到回复上。
          *
@@ -1989,7 +2001,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
                 messages,
                 thinking: { type: plan.thinking ? 'enabled' : 'disabled' },
                 safety_check: SAFETY_CHECK,
-                tools: requestTools,
+                // 一个工具都没声明时整个字段省略：那正是 hasTools === false
+                // 的情形，请求体里「有没有 tools」与 plan 的判断必须一致
+                ...(requestTools.length > 0 ? { tools: requestTools } : {}),
                 ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
               },
               controller.signal

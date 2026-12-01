@@ -25,6 +25,7 @@ import {
   setLocale,
   setLocation,
   setModel,
+  setReadUrlEnabled,
   setThemePreference,
   setTtsVoice,
   useSettings,
@@ -115,6 +116,7 @@ const SettingsContent = ({
             <>
               <ApiKeyField editor={apiKeyEditor} />
               <ModelSetting />
+              <ReadUrlSetting />
               <SearchSettingsField />
               <ImportHistory historyImport={historyImport} disabled={historyBusy} />
               <ExportHistory disabled={historyBusy} />
@@ -323,7 +325,49 @@ const ModelSetting = () => {
   )
 }
 
-const LocaleSetting = () => {  const t = useTranslate()
+/**
+ * 读取链接工具开关。
+ *
+ * 关掉它的收益是缓存，不是省钱：不带任何 tools 时服务端不再要求
+ * 历史 assistant 回传推理内容，messages 里少一堆每轮都可能不同的思考文本，
+ * 前缀更稳。代价是模型读不了玩家消息里的链接。
+ *
+ * 内置搜索模式不受影响：那个模式必须声明 deepseek_web_search，
+ * 所以关了 read_url 仍然算「带工具」，思考内容照样回传。
+ * 这一点在界面上要说清，否则用户会以为关了就能优化缓存。
+ */
+const ReadUrlSetting = () => {
+  const t = useTranslate()
+  const readUrlEnabled = useSettings((state) => state.readUrlEnabled)
+  const searchMode = useSettings((state) => state.searchSettings.mode)
+  const overriddenByBuiltin = searchMode === 'deepseek'
+
+  return (
+    <SettingCell
+      label={t('settingsReadUrl')}
+      status={null}
+      action={
+        <div className={styles.modelSetting}>
+          <label className={styles.switch}>
+            <input
+              type="checkbox"
+              checked={readUrlEnabled}
+              onChange={(event) => setReadUrlEnabled(event.target.checked)}
+            />
+            <span>{readUrlEnabled ? t('settingsOn') : t('settingsOff')}</span>
+          </label>
+          <div className={styles.modelHint}>
+            {t('settingsReadUrlHint')}
+            {!readUrlEnabled && overriddenByBuiltin ? t('settingsReadUrlBuiltinNote') : ''}
+          </div>
+        </div>
+      }
+    />
+  )
+}
+
+const LocaleSetting = () => {
+  const t = useTranslate()
   const locale = useSettings((state) => state.locale)
   return (
     <SettingCell

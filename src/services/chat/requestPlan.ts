@@ -38,22 +38,21 @@ export type RequestPlan = {
   /** 是否声明 deepseek_web_search 工具 */
   declareWebSearch: boolean
   /**
-   * 本轮请求是否携带任何 tools。
+   * 本轮请求是否携带**任何**服务端工具。
    *
-   * reasoning 要不要回传给历史 assistant，判断依据是它而不是
-   * declareWebSearch：
-   * - 带 tools 时，服务端要求历史推理过程完整，必须回传；
-   * - 不带 tools 时，服务端本就不把它拼进上下文，回传只会让
-   *   messages 每轮字节不同，把前缀缓存打碎。
+   * 它是 reasoning 透传的唯一判断条件（declareWebSearch 只是工具声明的一部分，
+   * 不能拿来代替）：带工具时服务端要求历史推理完整，必须回传；
+   * 不带工具时服务端本就不把它拼进上下文，回传只会让 messages 每轮字节不同，
+   * 把前缀缓存打碎。
    *
-   * 当前只有搜索工具，两者等价；但语义上分开，将来加别的工具
-   * （比如读链接、函数调用）时这里的判断依然正确。
-   *
-   * 注意：本项目始终开启 deepseek_read_url，所以 hasTools 实际恒为 true。
-   * 保留这个字段是为了让边界显式——将来若关掉 read_url，
-   * reasoning 分流会自动跟着变，不必改这里。
+   * 计算规则要注意：**不是**简单的 readUrlEnabled——
+   * - deepseek 搜索模式必须声明 deepseek_web_search，所以恒为 true，
+   *   与 readUrlEnabled 无关（用户关了 read_url 也一样）；
+   * - 其余模式没有客户端工具，hasTools 完全由 readUrlEnabled 决定。
    */
   hasTools: boolean
+  /** 本轮是否声明 deepseek_read_url（供工具声明处直接用，避免两处各算一次） */
+  declareReadUrl: boolean
 }
 
 /**
@@ -62,7 +61,8 @@ export type RequestPlan = {
  * 输入：
  * - enabled：玩家是否打开了「智能搜索」；
  * - mode：设置里选的搜索模式；
- * - model / thinking：玩家当前的模型与思考配置。
+ * - model / thinking：玩家当前的模型与思考配置；
+ * - readUrlEnabled：是否声明 deepseek_read_url 工具。
  *
  * 输出决定后面三件事：要不要调适配器、请求体带不带工具、用哪个模型。
  */
@@ -71,28 +71,43 @@ export const planRequest = ({
   mode,
   model,
   thinking,
+  /**
+   * 是否声明 read_url。
+   *
+   * 默认 true：这是升级前的行为，没显式传的地方（旧调用点、测试）
+   * 必须保持原样，不能因为加了新开关就让他们的 hasTools 悄悄变成 false。
+   * 生产调用点仍然显式传 settings.readUrlEnabled——默认值只是兜底，
+   * 不是让调用方偷懒的借口。
+   */
+  readUrlEnabled = true,
 }: {
   enabled: boolean
   mode: SearchMode
   model: ChatModel
   thinking: boolean
+  readUrlEnabled?: boolean
 }): RequestPlan => {
   /**
-   * 读链接工具始终声明（见 store 里的 serverTools），
-   * 所以 hasTools 恒为 true。写成常量而不是散落的字面量，
-   * 是为了让「什么算带工具」只有一处定义。
+   * 工具声明集中在这里算，派生 hasTools。
+   *
+   * 顺序很重要：先确定声明哪些工具，再由它们推出 hasTools。
+   * 反过来（先写死 hasTools 再拼工具）迟早会出现「算的是带工具、
+   * 实际没带」的错位，而那个错位直接表现为缓存失效或服务端报缺少推理。
    */
-  const readUrlTool = true
+  const declareReadUrl = readUrlEnabled
+  const declareWebSearch = enabled && mode === 'deepseek'
+  const hasTools = declareReadUrl || declareWebSearch
 
   if (!enabled) {
-    // 没开搜索：模型与思考全按用户配置，不声明搜索工具
+    // 没开搜索：模型与思考全按用户配置，只有 read_url 可能被声明
     return {
       search: false,
       searchPath: 'none',
       model,
       thinking,
-      declareWebSearch: false,
-      hasTools: readUrlTool,
+      declareWebSearch,
+      declareReadUrl,
+      hasTools,
     }
   }
 
@@ -101,16 +116,18 @@ export const planRequest = ({
      * 服务端搜索。
      *
      * 模型仍是硬约束（deepseek_web_search 只承诺 deepseek-flash）。
-     * 但**思考模式已解除硬编码**：内置搜索支持深度思考，
-     * 开不开由用户开关决定，不再强制关闭。
+     * 思考模式跟随用户开关，不强制关闭。
+     * hasTools 在这里恒为 true——web_search 必须声明，
+     * 所以无论 readUrlEnabled 是什么都不影响它。
      */
     return {
       search: true,
       searchPath: 'builtin',
       model: BUILTIN_SEARCH_MODEL,
       thinking,
-      declareWebSearch: true,
-      hasTools: readUrlTool,
+      declareWebSearch,
+      declareReadUrl,
+      hasTools,
     }
   }
 
@@ -121,8 +138,9 @@ export const planRequest = ({
       searchPath: 'client',
       model,
       thinking,
-      declareWebSearch: false,
-      hasTools: readUrlTool,
+      declareWebSearch,
+      declareReadUrl,
+      hasTools,
     }
   }
 
@@ -132,7 +150,8 @@ export const planRequest = ({
     searchPath: 'none',
     model,
     thinking,
-    declareWebSearch: false,
-    hasTools: readUrlTool,
+    declareWebSearch,
+    declareReadUrl,
+    hasTools,
   }
 }

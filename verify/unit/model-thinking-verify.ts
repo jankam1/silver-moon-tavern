@@ -10,7 +10,7 @@
  *    进 messages 就会让 [System]+[历史] 前缀每轮字节不同，缓存全废。
  */
 import { planRequest, BUILTIN_SEARCH_MODEL } from '../../src/services/chat/requestPlan.js'
-import { DEFAULT_MODEL, resolveInitialModel } from '../../src/services/settings.js'
+import { DEFAULT_MODEL, resolveInitialModel, resolveReadUrlEnabled } from '../../src/services/settings.js'
 import { toRequestMessages } from '../../src/services/chat/reply.js'
 import type { AssistantMessage, UserMessage } from '../../src/services/chat/types.js'
 import type { ChatModel } from '../../src/services/api/types.js'
@@ -110,13 +110,84 @@ export const runModelThinkingVerify = async (): Promise<CheckResult[]> => {
   }
 
   // ==================== 2. hasTools 语义 ====================
-  const planWithTools = planRequest({ enabled: true, mode: 'deepseek', model: 'deepseek-flash', thinking: true })
-  const planNoSearch = planRequest({ enabled: false, mode: 'none', model: 'deepseek-flash', thinking: false })
+  const planWithTools = planRequest({
+    enabled: true,
+    mode: 'deepseek',
+    model: 'deepseek-flash',
+    thinking: true,
+    readUrlEnabled: true,
+  })
+  const planNoSearch = planRequest({
+    enabled: false,
+    mode: 'none',
+    model: 'deepseek-flash',
+    thinking: false,
+    readUrlEnabled: true,
+  })
   check('hasTools：内置搜索时为 true', planWithTools.hasTools === true)
-  check('hasTools：deepseek 模式下 hasTools 恒 true（read_url 始终声明）', planNoSearch.hasTools === true)
+  check('hasTools：read_url 开启时非搜索模式也为 true', planNoSearch.hasTools === true)
   check(
-    'hasTools：与 declareWebSearch 语义分开（前者含 read_url）',
-    planWithTools.hasTools === true && planNoSearch.hasTools === true
+    'hasTools：read_url 关闭后非搜索模式为 false',
+    planRequest({
+      enabled: false,
+      mode: 'none',
+      model: 'deepseek-flash',
+      thinking: false,
+      readUrlEnabled: false,
+    }).hasTools === false
+  )
+  check(
+    'hasTools：与 declareWebSearch 语义分开（前者还含 read_url）',
+    planWithTools.hasTools === true && planWithTools.declareWebSearch === true
+  )
+
+  // ==================== 2b. hasTools 穷举 ====================
+  //
+  // readUrlEnabled × searchMode × thinking 全组合，共 16 组。
+  // 规则只有两条，但这两条恰好容易写反：
+  // - deepseek 必须声明 web_search，所以 hasTools 恒 true，与 read_url 无关；
+  // - 其余模式有没有工具完全由 read_url 决定。
+  for (const readUrlEnabled of [true, false]) {
+    for (const mode of MODES) {
+      for (const thinking of [true, false]) {
+        const plan = planRequest({
+          enabled: true,
+          mode,
+          model: 'deepseek-flash',
+          thinking,
+          readUrlEnabled,
+        })
+        const tag = `[readUrl=${readUrlEnabled} × ${mode} × thinking=${thinking}]`
+        const expectedHasTools = mode === 'deepseek' ? true : readUrlEnabled
+        check(`${tag} hasTools=${expectedHasTools}`, plan.hasTools === expectedHasTools, String(plan.hasTools))
+        // declareReadUrl 只跟开关走，与模式无关
+        check(`${tag} declareReadUrl=${readUrlEnabled}`, plan.declareReadUrl === readUrlEnabled)
+        // declareWebSearch 只跟模式走，与开关无关
+        check(`${tag} declareWebSearch=${mode === 'deepseek'}`, plan.declareWebSearch === (mode === 'deepseek'))
+        // 思考不受影响
+        check(`${tag} thinking 跟随开关`, plan.thinking === thinking)
+      }
+    }
+  }
+
+  // 重点两条
+  check(
+    '重点：deepseek 模式下无论 readUrlEnabled 是什么，hasTools 恒 true',
+    [true, false].every(
+      (readUrlEnabled) =>
+        planRequest({ enabled: true, mode: 'deepseek', model: 'deepseek-flash', thinking: false, readUrlEnabled })
+          .hasTools === true
+    )
+  )
+  check(
+    '重点：none + readUrlEnabled=false 时 hasTools 为 false（剥离路径可达）',
+    planRequest({ enabled: true, mode: 'none', model: 'deepseek-flash', thinking: false, readUrlEnabled: false })
+      .hasTools === false
+  )
+  check(
+    '重点：关闭 read_url 不影响思考设置',
+    planRequest({ enabled: true, mode: 'none', model: 'deepseek-flash', thinking: true, readUrlEnabled: false })
+      .thinking === true
   )
 
   // ==================== 3. reasoning 分流 ====================
@@ -178,9 +249,12 @@ export const runModelThinkingVerify = async (): Promise<CheckResult[]> => {
   )
 
   // ==================== 4. 无思考内容的历史不产生空 reasoning ====================
+  //
+  // 正文与 reply0 保持一致，只去掉 thinking block —— 这样后面比较
+  // 「剥离过的」与「从来没有推理的」时，差异才只有 reasoning 一个变量。
   const noThinkReply: AssistantMessage = {
     ...reply0,
-    blocks: [{ type: 'text', text: '没有思考的回答' }],
+    blocks: [{ type: 'text', text: '第0答' }],
   }
   const noThink = toRequestMessages(
     [user0, noThinkReply],
@@ -192,6 +266,53 @@ export const runModelThinkingVerify = async (): Promise<CheckResult[]> => {
     true
   )
   check('分流：那一轮没有思考内容时不产生空 reasoning', noThink[1].reasoning === undefined)
+
+  // ==================== 4b. 剥离结果与「本来就没有 reasoning」逐字节相同 ====================
+  //
+  // 这是剥离是否干净的硬判据：剥离不是「传一个空值」，而是「这条消息
+  // 与一条从来没带过推理的消息完全相同」。差一个字段都算没剥干净，
+  // 而任何一个多余字段都会让前缀字节不同。
+  const stripped = toRequestMessages([user0, reply0], question, undefined, false, undefined, undefined, false)
+  const neverHad = toRequestMessages([user0, noThinkReply], question, undefined, false, undefined, undefined, false)
+  check(
+    '剥离：剥离后的 assistant 与「本就没有推理」的逐字节相同',
+    JSON.stringify(stripped[1]) === JSON.stringify(neverHad[1]),
+    `${JSON.stringify(stripped[1])} vs ${JSON.stringify(neverHad[1])}`
+  )
+  check(
+    '剥离：剥离后消息里不存在 reasoning 这个键',
+    !('reasoning' in (stripped[1] as Record<string, unknown>))
+  )
+
+  // 当前轮响应带 reasoning_content 时，hasTools=false 也不写进历史。
+  // 这里用一条「思考内容很长」的回复验证剥离与长度无关。
+  const longThinkReply: AssistantMessage = {
+    ...reply0,
+    blocks: [
+      { type: 'thinking', thinking: '很长的推理。'.repeat(200), signature: 'sig-long' },
+      { type: 'text', text: '回答' },
+    ],
+  }
+  const longStripped = toRequestMessages(
+    [user0, longThinkReply],
+    question,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    false
+  )
+  check('剥离：推理再长也不影响剥离', longStripped[1].reasoning === undefined)
+  const longKept = toRequestMessages(
+    [user0, longThinkReply],
+    question,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    true
+  )
+  check('剥离：同样这条历史在带工具模式下确实带着推理', (longKept[1].reasoning?.length ?? 0) > 0)
 
   // ==================== 5. 默认值必须显式 ====================
   //
@@ -253,6 +374,16 @@ export const runModelThinkingVerify = async (): Promise<CheckResult[]> => {
     '覆盖边界：用户选择本身没被改动（切回其他模式能恢复）',
     planRequest({ enabled: true, mode: 'tavily', model: userPick, thinking: true }).model === userPick
   )
+
+  // ==================== 8. readUrlEnabled 迁移 ====================
+  //
+  // 规则只有一条：没有这个字段时补 true。用户主动关掉过（存了 'false'）
+  // 就必须尊重，不能每次启动又给打开。
+  check('迁移（read_url）：没存过时默认 true', resolveReadUrlEnabled(null) === true)
+  check('迁移（read_url）：存了 true 时保持 true', resolveReadUrlEnabled('true') === true)
+  check('迁移（read_url）：存了 false 时保持 false（尊重用户关闭）', resolveReadUrlEnabled('false') === false)
+  check('迁移（read_url）：存了乱七八糟的值按默认 true', resolveReadUrlEnabled('yes') === true)
+  check('迁移（read_url）：空串按默认 true', resolveReadUrlEnabled('') === true)
 
   return results
 }

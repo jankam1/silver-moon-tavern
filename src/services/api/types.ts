@@ -187,7 +187,15 @@ export type CreateMessageRequest = {
   system: string
   messages: MessageParam[]
   thinking: { type: 'enabled' | 'disabled' }
-  tools: (DeepseekWebSearchTool | DeepseekReadUrlTool)[]
+  /**
+   * 服务端工具声明。
+   *
+   * 可选：一个工具都不声明时**整个字段省略**，而不是发空数组。
+   * 实测两者在当前服务端等价（prompt_tokens 相同），但省略更贴近
+   * 「本轮没有任何工具」这个语义，也不会被某些网关当成「声明了空列表」。
+   * 这个字段的有无直接对应 planRequest 的 hasTools。
+   */
+  tools?: (DeepseekWebSearchTool | DeepseekReadUrlTool)[]
   safety_check: { level: 'high' }
   title?: { enabled: boolean }
 }

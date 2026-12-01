@@ -119,6 +119,12 @@ export const zh = {
   settingsModel: '模型',
   settingsModelHint: 'deepseek-v4-pro 支持完整深度思考；deepseek-flash 为默认快速模型。',
   settingsModelLockedByBuiltin: '内置搜索固定使用 deepseek-flash',
+  settingsReadUrl: '读取链接',
+  settingsOn: '已开启',
+  settingsOff: '已关闭',
+  settingsReadUrlHint:
+    '开启后，模型可读取用户消息中的链接。关闭后不声明任何读取工具，历史中的思考内容不再回传，可提升缓存命中率。',
+  settingsReadUrlBuiltinNote: '内置搜索模式仍会声明搜索工具，思考内容仍需回传。',
   thinkingSearchHint:
     '开启后，搜索模式下将使用深度思考搜索（多步推理），响应更慢但更准；关闭则使用标准联网搜索。',
   searchNoKey: '请先在设置中填入搜索 API Key',

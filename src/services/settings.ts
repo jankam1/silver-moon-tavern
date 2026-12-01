@@ -69,6 +69,21 @@ type Settings = {
   ttsVoice: TtsVoice
   thinking: boolean
   search: boolean
+  /**
+   * 是否声明 deepseek_read_url 工具。
+   *
+   * 默认 true（保持升级前行为不变）。关掉它的收益是**缓存**：
+   * 一旦请求不带任何 tools，服务端就不再要求历史 assistant 回传推理内容，
+   * 我们也就不传——messages 里少一堆每轮都可能不同的思考文本，
+   * [System]+[历史] 这段前缀更稳。
+   *
+   * 注意它不影响思考本身：thinking 开着，当前轮照样返回并展示 reasoning_content，
+   * 只是不再把它写回历史。
+   *
+   * 内置搜索模式不受此开关影响：那个模式必须声明 deepseek_web_search，
+   * 所以 hasTools 仍为 true。
+   */
+  readUrlEnabled: boolean
   /** 第三方搜索服务商的配置；与模型 Key 平级 */
   searchSettings: SearchSettings
   siderCollapsed: boolean
@@ -87,6 +102,7 @@ const KEYS = {
   ttsVoice: 'chat-demo:tts-voice',
   thinking: 'chat-demo:thinking',
   search: 'chat-demo:search',
+  readUrlEnabled: 'chat-demo:read-url',
   searchSettings: 'chat-demo:search-settings',
   siderCollapsed: 'chat-demo:sider-collapsed',
   statusBarVisible: 'chat-demo:status-bar',
@@ -190,6 +206,15 @@ const initialModel = (fallbackFromProvider: string): ChatModel =>
   resolveInitialModel(read(KEYS.model), fallbackFromProvider)
 
 /**
+ * 解析 read_url 开关的初始值（纯函数，便于测试迁移规则）。
+ *
+ * 迁移只有一条：**没有这个字段时补 true**，保持升级后行为不变。
+ * 用户主动关掉过（存了 'false'）就必须尊重，不能每次启动又给打开。
+ * 存了其它乱七八糟的值按默认处理——这里只有「明确 false」才算关。
+ */
+export const resolveReadUrlEnabled = (saved: string | null): boolean => saved !== 'false'
+
+/**
  * 读 provider 与当前选择。
  *
  * 平滑迁移：旧版本只有 chat-demo:api-key，没有 provider 记录。
@@ -272,6 +297,7 @@ export const useSettings = create<Settings>(() => ({
   ttsVoice: initialTtsVoice(),
   thinking: read(KEYS.thinking) === 'true',
   search: read(KEYS.search) === 'true',
+  readUrlEnabled: resolveReadUrlEnabled(read(KEYS.readUrlEnabled)),
   searchSettings: initialSearchSettings(),
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
   // 没存过时默认显示；只有明确存过 'false' 才关
@@ -424,6 +450,12 @@ export const setProviders = (providers: LlmProvider[]) => {
 export const setThinking = (thinking: boolean) => {
   write(KEYS.thinking, String(thinking))
   useSettings.setState({ thinking })
+}
+
+/** 设置是否声明 read_url 工具。关掉后历史不再回传推理内容，换取更稳的前缀缓存。 */
+export const setReadUrlEnabled = (readUrlEnabled: boolean) => {
+  write(KEYS.readUrlEnabled, String(readUrlEnabled))
+  useSettings.setState({ readUrlEnabled })
 }
 
 export const setSearch = (search: boolean) => {

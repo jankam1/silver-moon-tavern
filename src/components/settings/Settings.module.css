@@ -391,6 +391,24 @@
   text-align: right;
 }
 
+/* 行内开关：原生 checkbox + 状态文字，跟随主题 */
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  user-select: none;
+
+  input {
+    margin: 0;
+    accent-color: var(--dsw-alias-brand-primary);
+    cursor: pointer;
+  }
+}
+
 .mono {
   font-family: var(--ds-font-family-code);
   font-size: 12px;

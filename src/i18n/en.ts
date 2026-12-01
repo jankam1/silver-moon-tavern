@@ -125,6 +125,13 @@ export const en = {
   settingsModelHint:
     'deepseek-v4-pro supports full deep thinking; deepseek-flash is the default fast model.',
   settingsModelLockedByBuiltin: 'Built-in search always uses deepseek-flash',
+  settingsReadUrl: 'Read links',
+  settingsOn: 'On',
+  settingsOff: 'Off',
+  settingsReadUrlHint:
+    'When on, the model can read links in your messages. When off, no read tool is declared and reasoning is no longer sent back in history, improving cache hit rate.',
+  settingsReadUrlBuiltinNote:
+    ' Built-in search still declares its search tool, so reasoning is still sent back.',
   thinkingSearchHint:
     'When on, search uses deep-thinking search (multi-step reasoning): slower but more accurate. When off, standard web search.',
   searchNoKey: 'Add a search API key in Settings first',
