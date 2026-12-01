@@ -13,8 +13,11 @@ import {
   branchFromMessage,
   continueReply,
   regenerateReply,
+  requestInputFocus,
   useChatStore,
 } from '../../services/chat/store.js'
+import { setDraftText } from '../../services/chat/drafts.js'
+import { splitOptionLines } from '../../services/chat/options.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
 import { openSettings } from '../settings/settingsDialogState.js'
@@ -78,6 +81,13 @@ export const AssistantMessage = memo(function AssistantMessage({
   const copyText = responseText || notice?.text
   const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking && !searching
   const summaryEntry = `${message.id}-summary`
+  /**
+   * 选项按钮只给「最后一条、已经写完」的回复：
+   * 历史消息里的选项是当时的行动菜单，点它只会把旧内容塞进输入框，
+   * 而流式过程中正文还在长，摘出来的选项也不完整。
+   */
+  const parsed = answer && isLast && !streaming && !refused ? splitOptionLines(answer.markdown) : null
+  const options = parsed?.options ?? []
   return (
     <div className={styles.message}>
       {refused || searching ? null : (
@@ -98,12 +108,31 @@ export const AssistantMessage = memo(function AssistantMessage({
       {answer ? (
         <Markdown
           className="ds-assistant-message-main-content"
-          content={answer.markdown}
+          content={parsed?.body ?? answer.markdown}
           loading={streaming}
           cacheKey={message.id}
           disableLink={false}
           sources={view.sources}
         />
+      ) : null}
+      {/* 行动选项：点一下填进输入框（可再改），不直接发送，避免误触既花钱又不可撤回 */}
+      {options.length > 0 ? (
+        <div className={styles.options}>
+          {options.map((option, index) => (
+            <button
+              key={`${index}-${option}`}
+              type="button"
+              className={styles.option}
+              onClick={() => {
+                setDraftText(sessionId, option)
+                requestInputFocus()
+              }}
+            >
+              <span className={styles.optionIndex}>{index + 1}</span>
+              <span className={styles.optionText}>{option}</span>
+            </button>
+          ))}
+        </div>
       ) : null}
       {waiting ? (
         <div className={styles.waiting}>

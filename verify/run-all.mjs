@@ -153,6 +153,7 @@ const SUITES = [
   },
   { name: 'b2', module: 'b2-verify', fn: 'runB2Verify', desc: '触发器与存档' },
   { name: 'branch', module: 'branch-verify', fn: 'runBranchVerify', desc: '从消息分支截断' },
+  { name: 'options', module: 'options-verify', fn: 'runOptionsVerify', desc: '行动选项解析' },
   { name: 'e2e', module: 'e2e-verify', fn: 'runE2eVerify', desc: '请求组装' },
   { name: 'llm', module: 'llm-verify', fn: 'runLlmVerify', desc: 'provider 抽象层' },
   { name: 'abort', module: 'abort-verify', fn: 'runAbortVerify', desc: 'abort 传播' },
