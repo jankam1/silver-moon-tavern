@@ -18,7 +18,7 @@ import {
 } from './cardTransfer.js'
 import { showToast } from '../base/toastState.js'
 import { CastEditor } from './CastEditor.js'
-import { PromptPreview } from './PromptPreview.js'
+import { PromptEditor } from './PromptEditor.js'
 import { RulesEditor } from './RulesEditor.js'
 import { clearAllStoryData } from './storyLibraryState.js'
 import { SavePanel } from './SavePanel.js'
@@ -263,7 +263,7 @@ const StoryLibraryContent = () => {
               ) : null}
               {section === 'saves' ? <SavePanel card={card} /> : null}
               {section === 'prompt' ? (
-                <PromptPreview card={card} onChange={updateActiveStoryCard} />
+                <PromptEditor card={card} onChange={updateActiveStoryCard} />
               ) : null}
             </div>
           </>

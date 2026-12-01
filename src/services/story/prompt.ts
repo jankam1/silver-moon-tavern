@@ -381,15 +381,8 @@ const renderMemory = (card: StoryCard): string => {
   return lines.join('\n')
 }
 
-/** 按 source 生成 auto 段；manual / fixed 段直接用 content 或 override。 */
-const renderSection = (section: PromptSection, card: StoryCard): string => {
-  if (!section.enabled) {
-    return ''
-  }
-  // 用户覆写优先于一切生成内容
-  if (section.override?.trim()) {
-    return section.override.trim()
-  }
+/** 单段的生成内容：auto 段按 source 从模块拼，manual / fixed 段用 content。 */
+const generatedSection = (section: PromptSection, card: StoryCard): string => {
   switch (section.mode) {
     case 'auto':
       switch (section.source) {
@@ -413,6 +406,19 @@ const renderSection = (section: PromptSection, card: StoryCard): string => {
       return section.content.trim()
   }
 }
+
+/**
+ * 单段的生效文本：用户覆写优先于一切生成内容。
+ *
+ * 不看 enabled —— 开关只决定「参不参与拼装」，内容本身仍然存在，
+ * 编辑面板要显示的字数与参照文本都该按它来算。
+ */
+const effectiveSection = (section: PromptSection, card: StoryCard): string =>
+  section.override?.trim() || generatedSection(section, card)
+
+/** 拼装时的单段正文：关掉的段不参与。 */
+const renderSection = (section: PromptSection, card: StoryCard): string =>
+  section.enabled ? effectiveSection(section, card) : ''
 
 /** 空段落统一用标题包一层，方便模型区分来源。 */
 const withTitle = (section: PromptSection, body: string): string =>
@@ -440,14 +446,37 @@ export const buildSystemPrompt = (card: StoryCard): string => {
 /** 估算字数（按字符计），供编辑器显示预算。 */
 export const promptLength = (card: StoryCard): number => buildSystemPrompt(card).length
 
-/** 逐段的当前文本，供只读预览与开关面板使用。 */
-export const describeSections = (
-  card: StoryCard
-): { id: string; title: string; enabled: boolean; mode: PromptSection['mode']; length: number }[] =>
-  card.prompt.sections.map((section) => ({
-    id: section.id,
-    title: section.title,
-    enabled: section.enabled,
-    mode: section.mode,
-    length: renderSection(section, card).length,
-  }))
+/** 供编辑面板使用的单段摘要：原始值、生成值、生效长度都摆出来，界面不用自己再算一遍。 */
+export type PromptSectionSummary = {
+  id: string
+  title: string
+  enabled: boolean
+  mode: PromptSection['mode']
+  /** 生效字数：有覆写按覆写算，否则按生成内容算；与开关无关 */
+  length: number
+  /** 是否存在覆写 */
+  overridden: boolean
+  /** 段落原始正文；manual 段是用户手写的，auto 段通常是空串 */
+  content: string
+  /** 段落原始覆写；空串表示没有。编辑面板要拿它做初值，所以不能只给 trim 后的结果 */
+  override: string
+  /** 不含覆写的生成内容，供 auto 段的编辑面板做对照 */
+  generated: string
+}
+
+/** 逐段的当前状态，供编辑面板与预算显示使用。 */
+export const describeSections = (card: StoryCard): PromptSectionSummary[] =>
+  card.prompt.sections.map((section) => {
+    const override = section.override ?? ''
+    return {
+      id: section.id,
+      title: section.title,
+      enabled: section.enabled,
+      mode: section.mode,
+      length: effectiveSection(section, card).length,
+      overridden: override.trim() !== '',
+      content: section.content,
+      override,
+      generated: generatedSection(section, card),
+    }
+  })

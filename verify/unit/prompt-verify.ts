@@ -141,6 +141,38 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
   check('覆写：override 优先于生成内容', buildSystemPrompt(overridden).includes('这是一个只属于我的世界。'))
   check('覆写：原文被替换掉', !buildSystemPrompt(overridden).includes('三座城邦共用一个枯竭的水源'))
 
+  // ---------- 编辑面板用到的逐段摘要 ----------
+  const plainSections = describeSections(card)
+  const plainWorld = plainSections.find((s) => s.id === 'world')
+  check('摘要：未覆写时 overridden 为 false', plainWorld?.overridden === false)
+  check('摘要：未覆写时字数按生成内容算', plainWorld?.length === plainWorld?.generated.length)
+  check('摘要：manual 段带出正文', plainSections.find((s) => s.id === 'role')?.content.includes('你是一款文字游戏的主持人'))
+  check('摘要：auto 段带出参照的生成内容', (plainWorld?.generated ?? '').includes('三座城邦共用一个枯竭的水源'))
+
+  const overrideSections = describeSections(overridden)
+  const overrideWorld = overrideSections.find((s) => s.id === 'world')
+  check('摘要：有覆写时 overridden 为 true', overrideWorld?.overridden === true)
+  check('摘要：有覆写时字数按覆写算', overrideWorld?.length === '这是一个只属于我的世界。'.length, String(overrideWorld?.length))
+  check('摘要：覆写不影响生成内容的参照值', (overrideWorld?.generated ?? '').includes('三座城邦共用一个枯竭的水源'))
+
+  // 清空覆写 = 恢复自动生成（编辑面板保存空串时写回 undefined）
+  const cleared = {
+    ...overridden,
+    prompt: {
+      ...overridden.prompt,
+      sections: overridden.prompt.sections.map((s) =>
+        s.id === 'world' ? { ...s, override: undefined } : s
+      ),
+    },
+  }
+  check('覆写：清空后恢复自动生成', buildSystemPrompt(cleared).includes('三座城邦共用一个枯竭的水源'))
+  check('覆写：清空后不再有覆写标记', describeSections(cleared).find((s) => s.id === 'world')?.overridden === false)
+
+  // 关掉一段时，摘要里的字数仍按内容算（开关只影响拼装）
+  const disabledSections = describeSections(withoutWorld)
+  check('摘要：关掉的段仍报字数', (disabledSections.find((s) => s.id === 'world')?.length ?? 0) > 0)
+  check('摘要：关掉的段不参与拼装', !buildSystemPrompt(withoutWorld).includes('三座城邦共用一个枯竭的水源'))
+
   // ---------- 禁止事项 ----------
   const forbidden = { ...card, prompt: { ...card.prompt, forbidden: '不要出现现代科技。' } }
   check('禁止事项：追加在末尾', buildSystemPrompt(forbidden).trimEnd().endsWith('不要出现现代科技。'))

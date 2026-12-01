@@ -1194,21 +1194,132 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 8px;
+  padding: 2px 8px;
   font-size: 13px;
   line-height: 20px;
   color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
 
   input {
     margin: 0;
+    flex-shrink: 0;
     accent-color: var(--dsw-alias-brand-primary);
   }
+}
+
+/**
+ * 行内的可点区域。
+ *
+ * 开关留在外面、编辑用 button：两者点击意图不同，
+ * 塞进同一个 label 里会出现「点文字误触开关」。
+ */
+.promptRowMain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+
+  &:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+
+  &:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--dsw-alias-button-primary-fill);
+  }
+}
+
+/* 有覆写的段落挂个角标，一眼分得清哪些是用户压过的 */
+.promptTag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  background-color: var(--dsw-alias-button-ghost-active-fill);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-brand-primary);
 }
 
 .promptTitle {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 编辑弹窗：默认 380px 装不下正文，放宽到和设定库同量级 */
+.promptDialog {
+  width: 620px;
+  max-height: calc(100vh - 64px);
+}
+
+/* 内容区自己滚：弹窗高度封顶后，正文再长也不把页脚挤出屏幕 */
+.promptDialogMain {
+  /* flex 子项默认 min-height: auto，不加这条它不会收缩，滚动条永远不出现 */
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-color: var(--scroll-color) transparent;
+}
+
+.promptTextarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 200px;
+  max-height: 46vh;
+  padding: 8px 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background-color: var(--dsw-alias-bg-base);
+  font: inherit;
+  font-size: 13px;
+  line-height: 21px;
+  color: var(--dsw-alias-label-primary);
+  resize: vertical;
+  outline: none;
+  scrollbar-color: var(--scroll-color) transparent;
+
+  &::placeholder {
+    color: var(--dsw-alias-label-caption);
+  }
+
+  &:focus {
+    border-color: var(--dsw-alias-brand-primary);
+    box-shadow: 0 0 0 2px var(--dsw-alias-button-ghost-active-fill);
+  }
+}
+
+/* 自动段的参照内容：只读，给用户看清「覆写会盖掉什么」 */
+.promptGenBox {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.promptGenPreview {
+  max-height: 140px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 10px;
+  background-color: var(--dsw-alias-markdown-code-block);
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: pre-wrap;
+  scrollbar-color: var(--scroll-color) transparent;
 }
 
 .promptMeta {
