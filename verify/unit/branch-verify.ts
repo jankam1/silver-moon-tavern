@@ -1,12 +1,14 @@
 /**
- * 「从这里分支」的截断逻辑验证。
+ * 「从这条消息开启新对话分支」的复制逻辑验证。
  *
- * 消息本来就是树（parentId + selectedChildId），所以分支 = 删掉该节点的后代，
- * 而不是按数组下标切。下面重点守两件容易写错的事：
- * 1. 当前路径之外的分支不能被误伤；
- * 2. 被截断节点自己还有别的子分支时，那些子节点要一起清掉，不能留孤儿。
+ * 分支 = 复制出一条**独立的新会话**，原对话保持不动。
+ * 这里重点守三件事：
+ * 1. 只复制到目标消息为止；
+ * 2. 新会话里的每条消息都换新 id，parentId / selectedChildId 按新 id 重连
+ *    （共用 id 会让版本切换、续写串到另一条时间线上）；
+ * 3. 不存在的消息不产生空会话。
  */
-import { getVisibleMessages, truncateAfter } from '../../src/services/chat/branches.js'
+import { forkSession, getVisibleMessages } from '../../src/services/chat/branches.js'
 import type { Message, Session } from '../../src/services/chat/types.js'
 
 export type CheckResult = { name: string; ok: boolean; detail: string }
@@ -16,7 +18,6 @@ const check = (name: string, ok: boolean, detail = '') => {
   results.push({ name, ok, detail })
 }
 
-/** 造一条消息；只填逻辑用到的字段，其余用断言无关的默认值。 */
 const user = (id: string, parentId: string | null, selectedChildId?: string): Message =>
   ({
     id,
@@ -41,21 +42,17 @@ const assistant = (id: string, parentId: string | null, selectedChildId?: string
     selectedChildId,
   }) as Message
 
-const session = (messages: Message[], rootId: string): Session => ({
-  id: 's1',
-  title: '分支测试',
-  createdAt: 0,
-  updatedAt: 0,
-  messages,
-  rootMessageId: rootId,
-})
-
 export const runBranchVerify = async (): Promise<CheckResult[]> => {
   results.length = 0
 
-  // u1 → a1 → u2 → a2 → u3 → a3（单链）
-  const linear = session(
-    [
+  // u1 → a1 → u2 → a2 → u3 → a3
+  const linear: Session = {
+    id: 's1',
+    title: '银月城',
+    createdAt: 1,
+    updatedAt: 2,
+    rootMessageId: 'u1',
+    messages: [
       user('u1', null, 'a1'),
       assistant('a1', 'u1', 'u2'),
       user('u2', 'a1', 'a2'),
@@ -63,79 +60,55 @@ export const runBranchVerify = async (): Promise<CheckResult[]> => {
       user('u3', 'a2', 'a3'),
       assistant('a3', 'u3'),
     ],
-    'u1'
-  )
+  }
 
-  const cut = truncateAfter(linear, 'a2')
-  check('截断：保留目标节点本身', cut.messages.some((m) => m.id === 'a2'))
-  check(
-    '截断：目标之后的节点全部删除',
-    !['u3', 'a3'].some((id) => cut.messages.some((m) => m.id === id)),
-    cut.messages.map((m) => m.id).join(',')
-  )
-  check(
-    '截断：目标节点的 selectedChildId 被清空',
-    cut.messages.find((m) => m.id === 'a2')?.selectedChildId === undefined
-  )
-  check(
-    '截断：可见路径停在目标节点',
-    getVisibleMessages(cut).at(-1)?.id === 'a2',
-    getVisibleMessages(cut).map((m) => m.id).join(',')
-  )
+  let counter = 0
+  const makeId = () => `n${(counter += 1)}`
+  const forked = forkSession(linear, 'a2', makeId, 1000)
 
-  // 截断最后一条：没有后代，返回原对象（调用方据此跳过持久化与提示）
-  check('截断：最后一条不做任何事（返回原对象）', truncateAfter(linear, 'a3') === linear)
-  check('截断：不存在的 id 返回原对象', truncateAfter(linear, 'nope') === linear)
+  check('分支：能生成新会话', forked !== null)
+  if (!forked) {
+    return results
+  }
+  check('分支：新会话 id 与原会话不同', forked.id !== linear.id, forked.id)
+  check('分支：只复制到目标消息', forked.messages.length === 4, String(forked.messages.length))
+  check(
+    '分支：目标之后的消息不进入新会话',
+    !forked.messages.some((m) => ['u3', 'a3'].includes(m.content ?? m.id)),
+    forked.messages.map((m) => m.id).join(',')
+  )
+  check(
+    '分支：消息 id 全部重新生成',
+    forked.messages.every((m) => m.id.startsWith('n')) &&
+      !forked.messages.some((m) => ['u1', 'a1', 'u2', 'a2'].includes(m.id)),
+    forked.messages.map((m) => m.id).join(',')
+  )
+  check('分支：rootMessageId 指向新首条', forked.rootMessageId === forked.messages[0].id)
+  check('分支：首条 parentId 为空', forked.messages[0].parentId === null)
+  check(
+    '分支：parentId 链按新 id 重连',
+    forked.messages[1].parentId === forked.messages[0].id &&
+      forked.messages[3].parentId === forked.messages[2].id,
+    forked.messages.map((m) => `${m.id}<-${m.parentId}`).join(' ')
+  )
+  check(
+    '分支：末条 selectedChildId 清空',
+    forked.messages.at(-1)?.selectedChildId === undefined
+  )
+  check(
+    '分支：新会话的路径长度正确',
+    getVisibleMessages(forked).length === forked.messages.length,
+    String(getVisibleMessages(forked).length)
+  )
+  check('分支：原会话未被改动', linear.messages.length === 6 && linear.rootMessageId === 'u1')
 
-  // 兄弟分支不能被误伤：
-  // u1 → a1 → u2 → a2
-  //   └ → a1b（另一条分支，未被选中）
-  const forked = session(
-    [
-      user('u1', null, 'a1'),
-      assistant('a1', 'u1', 'u2'),
-      assistant('a1b', 'u1'),
-      user('u2', 'a1', 'a2'),
-      assistant('a2', 'u2'),
-    ],
-    'u1'
-  )
-  const cutForked = truncateAfter(forked, 'a1')
-  check(
-    '截断：当前路径之外的兄弟分支保留',
-    cutForked.messages.some((m) => m.id === 'a1b'),
-    cutForked.messages.map((m) => m.id).join(',')
-  )
-  check(
-    '截断：被截断节点的当前路径后代仍被删除',
-    !['u2', 'a2'].some((id) => cutForked.messages.some((m) => m.id === id))
-  )
+  // 点最后一条：复制全部
+  counter = 0
+  const whole = forkSession(linear, 'a3', makeId, 2000)
+  check('分支：点最后一条会复制整段对话', whole?.messages.length === linear.messages.length, String(whole?.messages.length))
 
-  // 被截断节点自己还有别的子分支时，那些子节点也要清掉（否则是永远走不到的孤儿）
-  const nested = session(
-    [
-      user('u1', null, 'a1'),
-      assistant('a1', 'u1', 'u2'),
-      user('u2', 'a1', 'a3'),
-      assistant('a3', 'u2'),
-      assistant('a2alt', 'a1'),
-    ],
-    'u1'
-  )
-  const cutNested = truncateAfter(nested, 'a1')
-  check(
-    '截断：目标的其它子分支一并清理（不留孤儿）',
-    !cutNested.messages.some((m) => m.id === 'a2alt'),
-    cutNested.messages.map((m) => m.id).join(',')
-  )
-  check(
-    '截断：清理后只剩目标及其先辈',
-    cutNested.messages.map((m) => m.id).join(',') === 'u1,a1',
-    cutNested.messages.map((m) => m.id).join(',')
-  )
-
-  // 截断后同一位置还能继续挂新分支
-  check('截断：更新了 updatedAt', cutNested.updatedAt >= nested.updatedAt)
+  // 不存在的消息
+  check('分支：目标消息不存在时返回 null', forkSession(linear, 'nope', makeId, 3000) === null)
 
   return results
 }

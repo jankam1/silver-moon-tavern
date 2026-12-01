@@ -22,10 +22,10 @@ import { planRequest } from './requestPlan.js'
 import { showToast } from '../../components/base/toastState.js'
 import {
   appendBranch,
+  forkSession,
   getVisibleMessages,
   normalizeSession,
   selectVersion,
-  truncateAfter,
 } from './branches.js'
 import * as db from './db.js'
 import {
@@ -729,34 +729,35 @@ export const requestInputFocus = () =>
   set((state) => ({ inputFocusToken: state.inputFocusToken + 1 }))
 
 /**
- * 从某条消息处分叉：保留它，截断它之后的所有历史，然后请玩家接着写。
+ * 从某条消息复制出一条新会话。
  *
- * 树状结构已经存在（parentId + selectedChildId），所以「分支」不需要新数据结构：
- * 删掉该节点的后代即可，原路径之外的兄弟分支不受影响。
+ * 原会话原封不动：分支出来的是一条独立的对话，玩家在新对话里接着写，
+ * 旧对话还留在侧边栏，两条时间线互不影响。
  *
- * 点最后一条也允许：它后面本来就没有内容可截断，但玩家的意图是
- * 「从这条开始写新的一段」，那就只把焦点交回输入框——
- * 给一个按不动的按钮，比什么都不做更让人困惑。
+ * 流式中不允许：复制一份正在生成的半截回复没有意义，也会让两条会话共享同一份
+ * 尚未落盘的中间状态。
  */
-export const branchFromMessage = (sessionId: string, messageId: string): boolean => {
+export const branchToNewSession = (sessionId: string, messageId: string): boolean => {
   if (get().importingHistory || deletingSessions.has(sessionId) || getStreamController(sessionId)) {
     return false
   }
   const session = getSession(sessionId)
-  if (!session || !session.messages.some((message) => message.id === messageId)) {
+  if (!session) {
     return false
   }
-  const next = truncateAfter(session, messageId)
-  if (next === session) {
-    showToast({ key: 'branchReady' })
-  } else {
-    // 截断后原来的待判定结果已经没有意义，一并清掉，免得面板指向不存在的回复
-    pendingChecks.delete(sessionId)
-    reportPending(sessionId, false)
-    updateSession(sessionId, () => next)
-    persist(sessionId)
-    showToast({ key: 'branchCreated' })
+  const now = Date.now()
+  const forked = forkSession(session, messageId, createId, now)
+  if (!forked) {
+    return false
   }
+  touchSession(forked.id)
+  set((state) => ({
+    sessions: sortSessions([toSessionSummary(forked), ...state.sessions]),
+    sessionCache: { ...state.sessionCache, [forked.id]: forked },
+    activeId: forked.id,
+  }))
+  persist(forked.id)
+  showToast({ key: 'branchCreated' })
   requestInputFocus()
   return true
 }

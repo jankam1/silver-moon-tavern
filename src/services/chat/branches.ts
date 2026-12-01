@@ -117,49 +117,43 @@ export const selectVersion = (original: Session, messageId: string): Session => 
 }
 
 /**
- * 从指定消息处分叉：保留它及其之前的历史，删掉它之后的所有节点。
+ * 从某条消息复制出一条**新会话**（分支）。
  *
- * 「之后」按**后代**算，不是按数组顺序：消息本就是树（parentId + selectedChildId），
- * 当前路径之外的兄弟分支不该被误伤；但如果被截断的节点自己还有别的子分支，
- * 那些子节点会失去父级、变成永远走不到的孤儿，所以一并清掉。
+ * 和「截断当前会话」不是一回事，这里要的是：
+ * 原对话原封不动留在侧边栏，新会话拿到「从开头到这条消息」的完整副本，
+ * 玩家在新会话里继续写——两条时间线各自独立发展，互不影响。
  *
- * 返回原对象表示没有可截断的内容（比如点的是最后一条），调用方据此跳过持久化。
+ * 消息 id 必须重新生成：两条时间线的节点不能共用 id，
+ * parentId / selectedChildId 也要按新 id 重新连起来，
+ * 否则版本切换、续写这些按 id 找节点的逻辑会串到另一条时间线上。
+ *
+ * 返回 null 表示这条消息不在当前可见路径上（比如点到了别的分支里）。
  */
-export const truncateAfter = (original: Session, messageId: string): Session => {
+export const forkSession = (
+  original: Session,
+  messageId: string,
+  makeId: () => string,
+  now: number
+): Session | null => {
   const session = normalizeSession(original)
-  if (!session.messages.some((message) => message.id === messageId)) {
-    return original
+  const path = getVisibleMessages(session)
+  const index = path.findIndex((message) => message.id === messageId)
+  if (index === -1) {
+    return null
   }
-  const children = new Map<string, string[]>()
-  for (const message of session.messages) {
-    if (!message.parentId) {
-      continue
-    }
-    const siblings = children.get(message.parentId)
-    if (siblings) {
-      siblings.push(message.id)
-    } else {
-      children.set(message.parentId, [message.id])
-    }
-  }
-  const drop = new Set<string>()
-  const collect = (id: string) => {
-    for (const child of children.get(id) ?? []) {
-      drop.add(child)
-      collect(child)
-    }
-  }
-  collect(messageId)
-  if (drop.size === 0) {
-    return original
-  }
+  const slice = path.slice(0, index + 1)
+  const ids = slice.map(() => makeId())
   return {
-    ...session,
-    messages: session.messages
-      .filter((message) => !drop.has(message.id))
-      .map((message) =>
-        message.id === messageId ? { ...message, selectedChildId: undefined } : message
-      ),
-    updatedAt: Date.now(),
+    id: makeId(),
+    title: original.title,
+    createdAt: now,
+    updatedAt: now,
+    rootMessageId: ids[0],
+    messages: slice.map((message, at) => ({
+      ...message,
+      id: ids[at],
+      parentId: at === 0 ? null : ids[at - 1],
+      selectedChildId: at === slice.length - 1 ? undefined : ids[at + 1],
+    })),
   }
 }

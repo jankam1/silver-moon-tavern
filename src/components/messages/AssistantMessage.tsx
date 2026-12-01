@@ -10,7 +10,7 @@ import {
 import { describeReply } from '../../services/chat/describe.js'
 import { canContinueReply } from '../../services/chat/reply.js'
 import {
-  branchFromMessage,
+  branchToNewSession,
   continueReply,
   regenerateReply,
   requestInputFocus,
@@ -214,10 +214,9 @@ export const AssistantMessage = memo(function AssistantMessage({
                 regenerateReply(sessionId, message.id)
               }}
             />
-            {/* 分支放在最右：它是「从这里重新开始」的动作，和重新生成不同——
-                重新生成换的是这一条回答，分支保留这一条、砍掉它之后的历史，
-                等于把这条当成新故事线的起点。最后一条也可点：没有可截断的内容时
-                只把焦点交回输入框，而不是给一个按不动的按钮 */}
+            {/* 分支放在最右：从这条消息复制出一条新对话，原对话保持不动。
+                和「重新生成」不同——那边换的是这一条回答，这边是把整条时间线
+                另存一份，之后两条线各自发展 */}
             <IconButton
               icon={<IconBranchOutline16 />}
               tooltip={t('branchFromHere')}
@@ -225,7 +224,7 @@ export const AssistantMessage = memo(function AssistantMessage({
               disabled={busy}
               onClick={() => {
                 stopReadAloud()
-                branchFromMessage(sessionId, message.id)
+                branchToNewSession(sessionId, message.id)
               }}
             />
           </div>
