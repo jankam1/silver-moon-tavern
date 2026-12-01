@@ -34,6 +34,8 @@ export const TAG = {
   clock: 'clock',
   memory: 'memory',
   worldbook: 'worldbook',
+  /** 第三方搜索的结果；随发随丢，绝不入库 */
+  searchResults: 'search_results',
   trigger: 'trigger',
   playerInput: 'player_input',
 } as const
@@ -140,9 +142,36 @@ export type DynamicParts = {
   memory: string
   /** 世界书命中条目的正文 */
   worldbook: string
+  /** 第三方搜索的结果（已排好序、单行化） */
+  searchResults: string
   /** 触发器、判定提示、场景提示等前端启发式提醒 */
   trigger: string
 }
+
+/**
+ * 把搜索结果排成带序号的条目。
+ *
+ * 标题做成 Markdown 链接：模型引用时能直接抄走 URL，
+ * 玩家在回复里看到的也是可点的来源。
+ *
+ * 摘要可能很长，这里不做截断——真实内容有助于回答质量；
+ * 限流在上游（每次最多 5 条）。
+ */
+const formatSearchResults = (
+  results: { title: string; url: string; content: string }[]
+): string =>
+  results
+    .map((item, index) => {
+      const title = item.title || item.url
+      const head = `${index + 1}. [${title}](${item.url})`
+      return item.content ? `${head} - ${item.content}` : head
+    })
+    .join('\n')
+
+/** 搜索结果为空时返回空串，拼装时整块省略。 */
+export const buildSearchBlock = (
+  results: { title: string; url: string; content: string }[] | undefined
+): string => (results && results.length > 0 ? formatSearchResults(results) : '')
 
 /**
  * 从故事卡与玩家输入算出本轮的动态块。
@@ -155,7 +184,8 @@ export const buildDynamicParts = (
   card: StoryCard,
   playerInput: string,
   trigger?: string,
-  env?: string
+  env?: string,
+  searchResults?: { title: string; url: string; content: string }[]
 ): DynamicParts => {
   const dynamic = buildDynamicBlocks(card)
   const fromSections = (id: string): string =>
@@ -166,6 +196,7 @@ export const buildDynamicParts = (
     clock: fromSections('events') || clockBlock(card),
     memory: fromSections('memory') || memoryBlock(card),
     worldbook: describeWorldEntries(pickWorldEntries(card, playerInput)),
+    searchResults: buildSearchBlock(searchResults),
     trigger: trigger?.trim() ?? '',
   }
 }
@@ -173,8 +204,11 @@ export const buildDynamicParts = (
 /**
  * 按规格顺序拼成本轮 user 消息的正文。
  *
- * 环境块排在最前：它是「当前是什么时候、在哪个地区」的读数，
- * 与状态同类，但比剧情状态更外层。
+ * 搜索结果的落点：放在 <worldbook> 之后、<player_input> 之前。
+ * 理由是它和世界书同属「模型该知道的背景资料」，但比世界书更新鲜、
+ * 更该被优先参考，所以紧贴玩家输入，是玩家说话前最后读到的资料。
+ *
+ * 环境块排在最前：它是「当前是什么时候、在哪个地区」的读数。
  *
  * 这个输出**只用于本次请求**，永远不写回历史：
  * 历史里存的始终是玩家的原始输入，下一轮重新组装，数据换成新的。
@@ -196,6 +230,13 @@ export const composeUserTurn = (playerInput: string, parts: DynamicParts): strin
   if (parts.worldbook) {
     blocks.push(wrap(TAG.worldbook, parts.worldbook))
   }
+  if (parts.searchResults) {
+    // 标签后面紧跟一句用法要求：给一堆链接而不说怎么用，
+    // 模型容易把它当成无关背景忽略掉。
+    blocks.push(
+      wrap(TAG.searchResults, `${parts.searchResults}\n\n以上是刚刚联网检索到的资料。回答时优先依据这些资料；资料与你的记忆冲突时以资料为准，并在正文里说明信息来自检索。`)
+    )
+  }
   if (parts.trigger) {
     blocks.push(wrap(TAG.trigger, parts.trigger))
   }
@@ -213,26 +254,39 @@ export const composeUserTurn = (playerInput: string, parts: DynamicParts): strin
  * 一条光秃秃的 <player_input> 包裹对模型没有额外信息，只是噪音，
  * 也会让普通聊天看起来像被套了壳。
  *
- * 唯一例外是环境块：普通聊天也需要「今天几号」，所以只要给了 env，
- * 就一定包一层发出去。
+ * 例外是搜索：普通聊天也要能用搜索，所以带搜索结果时一定包壳。
  */
 export const composeTurn = (
   card: StoryCard | undefined,
   playerInput: string,
   trigger?: string,
-  env?: string
+  env?: string,
+  searchResults?: { title: string; url: string; content: string }[]
 ): string => {
   const input = playerInput.trim()
+  const hasSearch = (searchResults?.length ?? 0) > 0
   if (!card) {
-    return input
+    // 普通聊天：没有卡片就没有世界观与状态，只需要搜索块 + 玩家输入
+    if (!hasSearch) {
+      return input
+    }
+    const blocks = [
+      wrap(TAG.searchResults, `${buildSearchBlock(searchResults)}\n\n以上是刚刚联网检索到的资料。回答时优先依据这些资料；资料与你的记忆冲突时以资料为准，并在正文里说明信息来自检索。`),
+    ]
+    const trimmed = input ? wrap(TAG.playerInput, input) : ''
+    if (trimmed) {
+      blocks.push(trimmed)
+    }
+    return blocks.join('\n\n')
   }
-  const parts = buildDynamicParts(card, playerInput, trigger, env)
+  const parts = buildDynamicParts(card, playerInput, trigger, env, searchResults)
   const hasDynamic =
     parts.env !== '' ||
     parts.state !== '' ||
     parts.clock !== '' ||
     parts.memory !== '' ||
     parts.worldbook !== '' ||
+    parts.searchResults !== '' ||
     parts.trigger !== ''
   return hasDynamic ? composeUserTurn(input, parts) : input
 }
@@ -276,6 +330,7 @@ export const buildRequestMessages = ({
   trigger,
   keepRounds,
   composedText,
+  searchResults,
 }: {
   history: Message[]
   question: UserMessage
@@ -293,11 +348,19 @@ export const buildRequestMessages = ({
    * 续写要求两次提交的对话前缀完全一致。
    */
   composedText?: string
+  /**
+   * 本轮的联网搜索结果。
+   *
+   * 只在这一次组装里用，绝不进入 history：searchResults 由调用方
+   * 现场传入，函数本身不读任何存储。下一轮重新组装时又变成新的，
+   * 所以不会破坏前缀缓存。
+   */
+  searchResults?: { title: string; url: string; content: string }[]
 }): MessageParam[] => {
   const playerInput = question.content ?? ''
   const questionText =
     prefix !== undefined
       ? (composedText ?? prefix.latestReminder ?? playerInput)
-      : composeTurn(card, playerInput, trigger, env)
+      : composeTurn(card, playerInput, trigger, env, searchResults)
   return toRequestMessages(history, question, prefix, thinking ?? false, questionText, keepRounds)
 }

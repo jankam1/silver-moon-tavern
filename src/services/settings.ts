@@ -13,6 +13,21 @@ export type Locale = 'zh-CN' | 'en-US'
 /** 主题偏好；默认跟随系统 */
 export type ThemePreference = 'light' | 'dark' | 'system'
 
+/**
+ * 第三方搜索服务商。
+ *
+ * 两家都专为 LLM 设计，且允许浏览器直接跨域调用（CORS），
+ * 所以纯前端就能用，不需要自建中转。
+ */
+export type SearchProviderId = 'tavily' | 'serper'
+
+/** 搜索服务商的一项配置：选一个服务商、填它自己的 Key。 */
+export type SearchSettings = {
+  provider: SearchProviderId
+  /** 按服务商分别存 Key：换服务商再换回来时，原来那把还在 */
+  keys: Record<SearchProviderId, string>
+}
+
 /** 本机设置，存 localStorage：API Key、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态 */
 type Settings = {
   /** 当前 provider 的 API Key 镜像；保留是为了不打断既有的读取方与迁移逻辑 */
@@ -27,6 +42,8 @@ type Settings = {
   ttsVoice: TtsVoice
   thinking: boolean
   search: boolean
+  /** 第三方搜索服务商的配置；与模型 Key 平级 */
+  searchSettings: SearchSettings
   siderCollapsed: boolean
   /** 输入框上方的状态条是否显示；默认开——玩家不知道有这个开关就不会去开 */
   statusBarVisible: boolean
@@ -42,6 +59,7 @@ const KEYS = {
   ttsVoice: 'chat-demo:tts-voice',
   thinking: 'chat-demo:thinking',
   search: 'chat-demo:search',
+  searchSettings: 'chat-demo:search-settings',
   siderCollapsed: 'chat-demo:sider-collapsed',
   statusBarVisible: 'chat-demo:status-bar',
 } as const
@@ -130,6 +148,32 @@ const initialProviders = (): { providers: LlmProvider[]; activeProviderId: strin
 
 const initial = initialProviders()
 
+/**
+ * 读搜索配置。
+ *
+ * 缺字段时逐项兜底：老版本没有这一项，读出来是 null，
+ * 直接播平会得到 undefined 导致 UI 拿到 undefined 崩溃。
+ */
+const initialSearchSettings = (): SearchSettings => {
+  let saved: Partial<SearchSettings> = {}
+  try {
+    const parsed: unknown = JSON.parse(read(KEYS.searchSettings) ?? 'null')
+    if (parsed && typeof parsed === 'object') {
+      saved = parsed as Partial<SearchSettings>
+    }
+  } catch {
+    saved = {}
+  }
+  const provider: SearchProviderId = saved.provider === 'serper' ? 'serper' : 'tavily'
+  return {
+    provider,
+    keys: {
+      tavily: typeof saved.keys?.tavily === 'string' ? saved.keys.tavily : '',
+      serper: typeof saved.keys?.serper === 'string' ? saved.keys.serper : '',
+    },
+  }
+}
+
 /** 当前选中的 provider；列表为空时返回 undefined。 */
 export const getActiveProvider = (): LlmProvider | undefined => {
   const { providers, activeProviderId } = useSettings.getState()
@@ -148,10 +192,49 @@ export const useSettings = create<Settings>(() => ({
   ttsVoice: initialTtsVoice(),
   thinking: read(KEYS.thinking) === 'true',
   search: read(KEYS.search) === 'true',
+  searchSettings: initialSearchSettings(),
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
   // 没存过时默认显示；只有明确存过 'false' 才关
   statusBarVisible: read(KEYS.statusBarVisible) !== 'false',
 }))
+
+/** 当前搜索服务商。 */
+export const getSearchProvider = (): SearchProviderId =>
+  useSettings.getState().searchSettings.provider
+
+/** 当前搜索服务商的 Key；空串表示没配。 */
+export const getSearchApiKey = (): string => {
+  const { provider, keys } = useSettings.getState().searchSettings
+  return keys[provider] ?? ''
+}
+
+/** 搜索是否可用：开关打开且当前服务商配了 Key。 */
+export const isSearchReady = (): boolean => {
+  const state = useSettings.getState()
+  return state.search && getSearchApiKey().trim() !== ''
+}
+
+/** 切换搜索服务商；Key 按服务商分开存，切回来还是原来那把。 */
+export const setSearchProvider = (provider: SearchProviderId) => {
+  useSettings.setState((state) => {
+    const next: SearchSettings = { ...state.searchSettings, provider }
+    write(KEYS.searchSettings, JSON.stringify(next))
+    return { searchSettings: next }
+  })
+}
+
+/** 设置当前搜索服务商的 Key。 */
+export const setSearchApiKey = (apiKey: string) => {
+  useSettings.setState((state) => {
+    const provider = state.searchSettings.provider
+    const next: SearchSettings = {
+      ...state.searchSettings,
+      keys: { ...state.searchSettings.keys, [provider]: apiKey },
+    }
+    write(KEYS.searchSettings, JSON.stringify(next))
+    return { searchSettings: next }
+  })
+}
 
 export const setLocale = (locale: Locale) => {
   write(KEYS.locale, locale)

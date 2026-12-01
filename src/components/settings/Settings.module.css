@@ -264,6 +264,96 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+/* ---------- 搜索 API 配置 ---------- */
+
+.searchSetting {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+
+/* 服务商选择与 Key 输入并排；窄屏时各自换行 */
+.searchRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 固定宽度，避免切换服务商时整行抖动 */
+.searchProvider {
+  flex-shrink: 0;
+  min-width: 132px;
+}
+
+.searchKeyInput {
+  flex: 1;
+  min-width: 160px;
+  box-sizing: border-box;
+  height: var(--ds-control-height-xl);
+  padding: 0 14px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 22px;
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  line-height: 24px;
+  color: var(--dsw-alias-label-primary);
+  outline: none;
+  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out);
+
+  &::placeholder {
+    color: var(--dsw-alias-label-caption);
+  }
+
+  &:focus {
+    border-color: var(--dsw-alias-brand-primary);
+  }
+}
+
+/* 已保存时显示掩码，点一下就能重新编辑 */
+.searchKeyMask {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex: 1;
+  min-width: 160px;
+  box-sizing: border-box;
+  height: var(--ds-control-height-xl);
+  padding: 0 14px;
+  border: none;
+  border-radius: 22px;
+  background-color: var(--dsw-specific-login-input);
+  font: inherit;
+  font-size: 14px;
+  color: var(--dsw-alias-label-caption);
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+
+  > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+.searchKeyEdit {
+  flex-shrink: 0;
+  color: var(--dsw-alias-brand-text);
+}
+
+.searchKeyLink {
+  color: var(--dsw-alias-brand-text);
+  text-decoration: none;
+
+  &:hover {
+    text-decoration: underline;
+  }
+}
+
 .apiKey {
   display: flex;
   flex-direction: column;

@@ -2,12 +2,13 @@ import clsx from 'clsx'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import {
   IconGlobeLanguageOutline14,
+  IconLoadingOutline16,
   IconPaperclipOutline16,
   IconSendOutline16,
   IconStopFill16,
   IconThinkOutline14,
 } from '../base/icons.js'
-import { setSearch, setThinking, useSettings } from '../../services/settings.js'
+import { getSearchApiKey, setSearch, setThinking, useSettings } from '../../services/settings.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
 import {
@@ -53,6 +54,9 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
+  const searching = useChatStore(
+    (state) => sessionId !== null && state.searching[sessionId] === true
+  )
   const fileInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const togglesRef = useRef<HTMLDivElement>(null)
@@ -140,9 +144,22 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     ) {
       return
     }
+    /**
+     * 开了智能搜索却没配 Key：拦下来提示，别让请求白跑一趟。
+     *
+     * 判断放在「已经确认有内容要发」之后：空输入点发送不该弹这个提示。
+     */
+    if (search && !getSearchApiKey().trim()) {
+      showToast({ key: 'searchNoKey', type: 'error' })
+      return
+    }
     // 文本与上传完成态由提交动作读取最新快照，不使用上一次渲染的草稿。
     if (!ensureApiKey() || !sendMessage(sessionId)) {
       return
+    }
+    // 发送成功后关掉搜索：它是「下一句要联网」的一次性授权，不是常驻开关
+    if (search) {
+      setSearch(false)
     }
     stopReadAloud()
     if (isMobile) {
@@ -202,6 +219,13 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
       <div className={styles.functionRow}>
         {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方 */}
         <div ref={togglesRef} className={styles.toggles}>
+          {/* 搜索中：占位提示，让玩家知道在等什么，而不是以为卡住了 */}
+          {searching ? (
+            <span className={styles.searchingHint}>
+              <IconLoadingOutline16 />
+              <span>{t('searchSearching')}</span>
+            </span>
+          ) : null}
           <Tooltip content={t('deactivatedThinkTooltip')}>
             <button
               type="button"
@@ -220,10 +244,11 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
               className={clsx(styles.toggle, search && styles.selected)}
               aria-label={t('search')}
               aria-pressed={search}
+              // 搜索是一次性授权：激活后下一句发送就会联网，发完自动复位
               onClick={() => setSearch(!search)}
             >
               <IconGlobeLanguageOutline14 />
-              <span className={styles.toggleLabel}>{t('search')}</span>
+              <span className={styles.toggleLabel}>{search ? t('searchSeeking') : t('search')}</span>
             </button>
           </Tooltip>
         </div>

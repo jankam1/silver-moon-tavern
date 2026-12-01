@@ -255,6 +255,38 @@
   display: none;
 }
 
+/* 搜索中的提示：与开关同排，不抢它们的点击区域 */
+.searchingHint {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  height: 34px;
+  border-radius: 18px;
+  background-color: var(--dsw-alias-button-ghost-active-fill);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-brand-text);
+  user-select: none;
+
+  svg {
+    animation: search-spin 1s linear infinite;
+  }
+}
+
+@keyframes search-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .searchingHint svg {
+    animation: none;
+  }
+}
+
 .toggle {
   display: inline-flex;
   flex-shrink: 0;

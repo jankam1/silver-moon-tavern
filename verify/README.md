@@ -34,6 +34,7 @@ verify/
 | `state` | `[[state:]]` / `[[clock:]]` / `[[attitude:]]` 解析与落地 |
 | `prompt` | 系统提示拼装、技能装备渲染、世界书注入、态度行 |
 | `cache-layout` | 缓存优先布局：System 纯静态、两轮前缀逐字节一致、命中率统计 |
+| `search` | 智能搜索：结果拼装位置、不进 System/历史、两家服务商映射、降级 |
 | `b2` | 触发器匹配、存档往返与回滚 |
 | `e2e` | 请求组装：system 里有什么、历史裁剪 |
 | `llm` | provider 抽象层（OpenAI / Anthropic 兼容） |

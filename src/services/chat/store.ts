@@ -11,7 +11,9 @@ import {
   uploadAttachment,
   useUploads,
 } from '../attachments.js'
-import { useSettings } from '../settings.js'
+import { useSettings, getSearchApiKey } from '../settings.js'
+import { searchWeb, type SearchResult } from '../search/webSearch.js'
+import { showToast } from '../../components/base/toastState.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
 import * as db from './db.js'
 import {
@@ -127,6 +129,14 @@ type ChatState = {
   activeId: string | null
   /** 正在生成回复的会话 */
   streaming: Record<string, AbortController>
+  /**
+   * 正在联网搜索的会话。
+   *
+   * 单独一个状态而不是塞进 streaming：搜索与生成是两个阶段，
+   * 界面上要分别提示（「搜索中」还是「正在回复」），
+   * 而且搜索阶段还没有任何正文可显示。
+   */
+  searching: Record<string, true>
 }
 
 export const useChatStore = create<ChatState>(() => ({
@@ -139,6 +149,7 @@ export const useChatStore = create<ChatState>(() => ({
   sessionSaveErrors: {},
   activeId: null,
   streaming: {},
+  searching: {},
 }))
 
 const { getState: get, setState: set } = useChatStore
@@ -720,7 +731,12 @@ export const sendMessage = (targetSessionId: string | null) => {
   }
   persist(sessionId)
   clearSentDraft(targetSessionId)
-  void streamReply(sessionId, reply, { history, question })
+  void streamReply(sessionId, reply, {
+    history,
+    question,
+    // 搜索开关在「按下发送」这一刻取值：之后玩家再切开关不该影响已在飞的请求
+    search: reply.search,
+  })
   return true
 }
 
@@ -858,7 +874,19 @@ export const retryUpload = (sessionId: string, messageId: string) => {
   void streamReply(sessionId, reply, { history: path.slice(0, index - 1), question })
 }
 
-type Request = { history: Message[]; question: UserMessage; prefix?: AssistantMessage }
+type Request = {
+  history: Message[]
+  question: UserMessage
+  prefix?: AssistantMessage
+  /**
+   * 本轮要不要联网搜索。
+   *
+   * 只在本轮请求里活着：搜索结果的正文不进会话、不进历史。
+   * 存布尔而不是结果本身，是因为搜索要在附件补齐之后、发请求之前
+   * 才该发生——提前搜会白花钱（玩家可能在那一刻就点了停止）。
+   */
+  search?: boolean
+}
 
 /**
  * 将 serverId 写回所有引用同一附件的消息。传入 null 会清除超限旧图的 ID，触发补传。
@@ -1651,6 +1679,15 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   }
   streamFlushes.set(sessionId, flush)
 
+  /**
+   * 本轮联网搜索的结果。
+   *
+   * 声明在循环外面：附件重传导致的重发不该重复搜一次（白花钱，
+   * 而且两次结果可能不同，反而让前缀更难稳定）。
+   * 只活在这个函数里，函数返回就丢——绝不给会话或历史留任何痕迹。
+   */
+  let searchResults: SearchResult[] | undefined
+
   try {
     for (let attempt = 0; ; attempt += 1) {
       // 每次尝试都新开一条调试记录，后一条覆盖前一条
@@ -1666,6 +1703,53 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
        */
       let card: StoryCard | undefined
       try {
+        /**
+         * 联网搜索：在附件补齐之后、组装请求之前做。
+         *
+         * 放在这个位置的理由：
+         * - 附件补齐可能耗时几十秒，先搜会白花一次调用；
+         * - 组装请求要用到结果，所以必须早于 buildRequestMessages。
+         *
+         * 失败一律降级：searchWeb 返回 null 就当作没搜过，照常发普通请求。
+         * 只有真拿到结果才往 reply 上记搜索状态，供界面对账。
+         */
+        if (request.search && searchResults === undefined) {
+          const { provider } = useSettings.getState().searchSettings
+          const apiKey = getSearchApiKey()
+          // 标记「搜索中」：界面据此显示搜索提示，而不是空白等待
+          set((state) => ({ searching: { ...state.searching, [sessionId]: true } }))
+          try {
+            searchResults =
+              (await searchWeb({
+                provider,
+                apiKey,
+                query: request.question.content,
+                signal: controller.signal,
+              })) ?? undefined
+          } finally {
+            // 无论成败都清掉，避免界面卡在「搜索中」。
+            // 用解构代替 delete：动态 delete 会让对象退化成字典模式，
+            // 而这里是高频写的 store。
+            set((state) => {
+              const { [sessionId]: _removed, ...rest } = state.searching
+              return { searching: rest }
+            })
+          }
+          if (searchResults === undefined) {
+            // 降级：告诉玩家这次没搜到，免得他以为搜索生效了却答得不对
+            // 玩家主动中止时不弹：那不是失败，是他自己不要了
+            if (!controller.signal.aborted) {
+              showToast({ key: 'searchFailed', type: 'error' })
+            }
+          } else {
+            // 拿到结果才记一笔，界面据此显示来源；只记标题与链接，不存摘要正文
+            reply = {
+              ...reply,
+              searchResults: searchResults.map(({ title, url }) => ({ title, url })),
+            }
+            updateReply(sessionId, reply)
+          }
+        }
         const prepared = await prepareFiles(sessionId, request, controller.signal)
         preparing = false
         // 绑定了故事卡就按卡的系统提示与状态行走，否则保持原来的通用提示。
@@ -1772,6 +1856,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           thinking: initial.thinking ?? false,
           env: baseReminder,
           trigger: notices,
+          // 搜索结果只在这一次组装里用；不写进 question，也就不进历史
+          searchResults,
           // 绑定故事卡时才裁剪：普通聊天没有摘要机制兜底，
           // 截断会让它「忘记」用户前面说过的话。
           keepRounds: card ? KEEP_ROUNDS : undefined,
