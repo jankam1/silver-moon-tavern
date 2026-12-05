@@ -205,14 +205,32 @@ export const GeneratedImagePanel = memo(function GeneratedImagePanel({
               ) : null}
               {active.structured && presentFields(active.structured).length > 0 ? (
                 <dl className={styles.lightboxFields}>
-                  {presentFields(active.structured).map((item) => (
-                    <div key={item.field} className={styles.lightboxField}>
-                      <dt className={styles.lightboxFieldKey}>
-                        {FIELD_LABELS[item.field] ?? item.field}
-                      </dt>
-                      <dd className={styles.lightboxFieldValue}>{item.value}</dd>
-                    </div>
-                  ))}
+                  {presentFields(active.structured).map((item) => {
+                    /*
+                     * subject 被故事卡覆盖时加个标签。
+                     *
+                     * 玩家需要知道这一处不是模型写的，而是他自己的设定在生效——
+                     * 否则会以为模型突然学会了角色一致性，或者反过来，
+                     * 发现外貌不对时不知道该去改故事卡还是改提示词。
+                     */
+                    const fromCast = active.castInjected && item.field === 'subject'
+                    return (
+                      <div key={item.field} className={styles.lightboxField}>
+                        <dt className={styles.lightboxFieldKey}>
+                          {FIELD_LABELS[item.field] ?? item.field}
+                          {fromCast ? (
+                            <span className={styles.lightboxTag} title={active.castNames?.join('、')}>
+                              源自故事卡
+                              {active.castNames && active.castNames.length > 0
+                                ? ` · ${active.castNames.join('、')}`
+                                : ''}
+                            </span>
+                          ) : null}
+                        </dt>
+                        <dd className={styles.lightboxFieldValue}>{item.value}</dd>
+                      </div>
+                    )
+                  })}
                 </dl>
               ) : null}
               <p className={styles.lightboxPrompt}>{active.prompt}</p>

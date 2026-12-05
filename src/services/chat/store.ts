@@ -102,6 +102,7 @@ import {
 import {
   maybeGenerateForMessage,
   type PromptCompleter,
+  type CastAppearance,
 } from '../imagegen/index.js'
 import { getImageGenSettings, isImageGenReady } from '../imagegen/settings.js'
 
@@ -1799,6 +1800,32 @@ const countAssistantTurns = (session: Session | undefined): number =>
  * 卡片本体不在会话上（Session.story 只存 cardId），要走 story 缓存同步取。
  * 缓存没命中就返回 undefined——出图是附加功能，不值得为它多等一次读库。
  */
+/**
+ * 把故事卡里的角色整理成出图能用的外貌清单。
+ *
+ * 只取有 appearance 的人：没有外观描述的角色对画面毫无贡献，
+ * 带上反而会让模型以为「这个人没有特征」。
+ */
+const collectCastAppearances = (session: Session | undefined): CastAppearance[] | undefined => {
+  const card = getCachedStoryCard(session?.story?.cardId)
+  if (!card) {
+    return undefined
+  }
+  const entries = [
+    { character: card.cast.player, isPlayer: true },
+    ...card.cast.npcs.map((character) => ({ character, isPlayer: false })),
+  ]
+  const cast = entries
+    .filter((entry) => entry.character?.name?.trim() && entry.character.appearance?.trim())
+    .map((entry) => ({
+      id: entry.character.id,
+      name: entry.character.name.trim(),
+      appearance: entry.character.appearance,
+      isPlayer: entry.isPlayer,
+    }))
+  return cast.length > 0 ? cast : undefined
+}
+
 const collectCharacterNames = (session: Session | undefined): string[] | undefined => {
   const card = getCachedStoryCard(session?.story?.cardId)
   if (!card) {
@@ -2488,6 +2515,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           previousScene: sceneCache.get(reply.id) ?? null,
           turnIndex: countAssistantTurns(session),
           knownNames: collectCharacterNames(session),
+          cast: collectCastAppearances(session),
           complete: createPromptCompleter(),
           onScene: (scene) => {
             if (scene) {

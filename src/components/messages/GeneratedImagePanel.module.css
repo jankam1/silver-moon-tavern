@@ -250,3 +250,17 @@
   color: rgba(255, 255, 255, 0.5);
   word-break: break-word;
 }
+
+/* 「源自故事卡」标签 */
+.lightboxTag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(157, 180, 255, 0.45);
+  background: rgba(157, 180, 255, 0.12);
+  font-size: 10px;
+  line-height: 1.6;
+  color: #9db4ff;
+  vertical-align: middle;
+}

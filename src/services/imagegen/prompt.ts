@@ -174,11 +174,20 @@ export const buildPromptInstruction = ({
   scene,
   subject,
   style,
+  castBrief,
 }: {
   text: string
   scene: string | null
   subject: string | null
   style?: string
+  /**
+   * 故事卡里的角色外貌清单。
+   *
+   * 放进指令而不是事后拼接：模型需要把外貌和动作、环境揉成一句通顺的话，
+   * 先给素材再让它组织语言，比覆盖它的输出质量高。
+   * 事后仍然会强制覆盖 subject —— 那是兜底，不是主路径。
+   */
+  castBrief?: string
 }): string =>
   [
     '你是图像生成提示词写手。根据下面的小说片段，输出一个 JSON 对象，用来给扩散模型出图。',
@@ -200,6 +209,10 @@ export const buildPromptInstruction = ({
     '- 全部用英文。',
     '- 不要输出与画面无关的抒情内容。',
     style ? `- style 字段必须保留这个画风：${style}` : '- style 默认用 cinematic illustration, dramatic lighting, detailed environment。',
+    '',
+    castBrief
+      ? '\n画面里角色的固定外貌设定（必须用在 subject 里，不要改动）：\n' + castBrief
+      : '',
     '',
     '小说片段：',
     text.slice(0, 1200),

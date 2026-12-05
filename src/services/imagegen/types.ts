@@ -157,6 +157,15 @@ export type GeneratedImage = {
   structured?: StructuredPrompt
   /** 提示词的来源：模型结构化 / 模型原文兜底 / 本地拼接 */
   promptSource?: 'structured' | 'raw-fallback' | 'local'
+  /**
+   * subject 是否被故事卡的角色外观强行覆盖。
+   *
+   * 界面靠它加「源自故事卡」标签：玩家需要知道这一处不是模型写的，
+   * 而是他自己的设定在生效。
+   */
+  castInjected?: boolean
+  /** 被注入的角色名，用于标签里显示是谁 */
+  castNames?: string[]
   createdAt: number
   /** 生成失败时保留原因，界面上显示为一条错误而不是空白 */
   error?: string

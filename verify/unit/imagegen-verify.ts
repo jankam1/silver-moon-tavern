@@ -36,6 +36,12 @@ import {
   parseStructuredPrompt,
   presentFields,
 } from '../../src/services/imagegen/structured.js'
+import {
+  applyCastToSubject,
+  buildCastBrief,
+  findMentionedCharacters,
+  type CastAppearance,
+} from '../../src/services/imagegen/cast.js'
 
 export type CheckResult = { name: string; ok: boolean; detail: string }
 
@@ -493,6 +499,232 @@ export const runImageGenVerify = async (): Promise<CheckResult[]> => {
     check('展示：只列出非空字段', list.length === 2, String(list.length))
     check('展示：prompt 不重复出现在字段列表', !list.some((i) => i.field === 'prompt'))
     check('展示：undefined 返回空数组', presentFields(undefined).length === 0)
+  }
+
+  // ---------------------------------------------------------------- 故事卡：角色筛选
+  const silverHair: CastAppearance = {
+    id: 'player',
+    name: '银月',
+    appearance: 'silver white hair, crimson red eyes, black high-collar coat',
+    isPlayer: true,
+  }
+  const masked: CastAppearance = {
+    id: 'npc-1',
+    name: '影卫',
+    appearance: 'tall figure in a black mask, hooded cloak',
+    isPlayer: false,
+  }
+  const plainNpc: CastAppearance = {
+    id: 'npc-2',
+    name: '路人甲',
+    appearance: '',
+    isPlayer: false,
+  }
+
+  check(
+    '故事卡：按名字命中提及的角色',
+    findMentionedCharacters('银月走进大厅。', [silverHair, masked]).length === 1
+  )
+  check(
+    '故事卡：命中的是正确的人',
+    findMentionedCharacters('银月走进大厅。', [silverHair, masked])[0]?.name === '银月'
+  )
+  check(
+    '故事卡：没提到时返回空',
+    findMentionedCharacters('大厅里空无一人。', [silverHair, masked]).length === 0
+  )
+  check(
+    '故事卡：能同时命中多人',
+    findMentionedCharacters('银月与影卫对峙。', [silverHair, masked]).length === 2
+  )
+
+  // ---------------------------------------------------------------- 故事卡：外貌清单
+  {
+    const brief = buildCastBrief([silverHair, masked])
+    check('清单：含主角外貌', brief.includes('silver white hair'), brief)
+    check('清单：标注主角身份', brief.includes('主角'), brief)
+    check('清单：标注 NPC 身份', brief.includes('NPC'), brief)
+    check('清单：跳过空外貌', buildCastBrief([plainNpc]).length === 0, buildCastBrief([plainNpc]))
+  }
+
+  // ---------------------------------------------------------------- 故事卡：注入主体
+  {
+    const base = { ...emptyStructuredPrompt(), subject: 'a woman with black hair, standing in a hall' }
+    const out = applyCastToSubject(base, '银月走进大厅。', [silverHair, masked])
+    check('注入：subject 被换成故事卡外貌', out.injected === true, String(out.injected))
+    check('注入：含银发', out.structured.subject.includes('silver white hair'), out.structured.subject)
+    check('注入：含红瞳', out.structured.subject.includes('crimson red eyes'), out.structured.subject)
+    check(
+      '注入：模型原来写的黑发被替换掉',
+      !out.structured.subject.includes('black hair'),
+      out.structured.subject
+    )
+    check('注入：记录被注入的角色名', out.injectedNames[0] === '银月', JSON.stringify(out.injectedNames))
+  }
+
+  {
+    // 提到 NPC 时用 NPC 的外貌
+    const base = { ...emptyStructuredPrompt(), subject: 'a guard' }
+    const out = applyCastToSubject(base, '影卫从阴影里走出来。', [silverHair, masked])
+    check('注入：提到 NPC 时用 NPC 外貌', out.structured.subject.includes('black mask'), out.structured.subject)
+    check('注入：NPC 的注入名正确', out.injectedNames.includes('影卫'), JSON.stringify(out.injectedNames))
+  }
+
+  {
+    // 一个人都没提到 → 退回主角
+    const base = { ...emptyStructuredPrompt(), subject: 'an empty hall' }
+    const out = applyCastToSubject(base, '大厅里空无一人，只有风。', [silverHair, masked])
+    check('注入：没人提及时退回主角', out.structured.subject.includes('silver white hair'), out.structured.subject)
+    check('注入：退回时记录主角名', out.injectedNames.includes('银月'), JSON.stringify(out.injectedNames))
+  }
+
+  {
+    // 多人同场 → 按顺序拼接
+    const base = { ...emptyStructuredPrompt(), subject: 'two people facing each other' }
+    const out = applyCastToSubject(base, '银月与影卫对峙。', [silverHair, masked])
+    check('注入：多人时两个外貌都进 subject', 
+      out.structured.subject.includes('silver white hair') && out.structured.subject.includes('black mask'),
+      out.structured.subject)
+    check('注入：多人时记录两个名字', out.injectedNames.length === 2, JSON.stringify(out.injectedNames))
+  }
+
+  {
+    // 没有外貌描述 → 不注入
+    const base = { ...emptyStructuredPrompt(), subject: 'a person' }
+    const out = applyCastToSubject(base, '路人甲走过。', [plainNpc])
+    check('注入：没有外貌时不注入', out.injected === false, String(out.injected))
+    check('注入：不注入时 subject 原样保留', out.structured.subject === 'a person', out.structured.subject)
+  }
+
+  {
+    // 空 cast
+    const base = { ...emptyStructuredPrompt(), subject: 'a person' }
+    const out = applyCastToSubject(base, '任何人。', [])
+    check('注入：空 cast 直接返回', out.injected === false && out.structured.subject === 'a person')
+  }
+
+  // ---------------------------------------------------------------- 故事卡：prompt 重组
+  {
+    const base = {
+      ...emptyStructuredPrompt(),
+      subject: 'a woman',
+      prompt: 'a woman in a dark room, moody lighting',
+    }
+    const out = applyCastToSubject(base, '银月站在房间里。', [silverHair])
+    check(
+      '注入：prompt 前置新 subject',
+      out.structured.prompt.startsWith('silver white hair'), out.structured.prompt
+    )
+    check('注入：prompt 保留原有描述', out.structured.prompt.includes('moody lighting'), out.structured.prompt)
+  }
+
+  {
+    /*
+     * 回归：prompt 里残留旧外貌时不能两套并存。
+     *
+     * 实测踩过：同时出现 silver white hair 与 black hair 时，
+     * 出图变成黑底夹白丝——模型把两套外貌平均掉了。
+     * 所以旧 subject 必须真的从 prompt 里摘掉。
+     */
+    const base = {
+      ...emptyStructuredPrompt(),
+      subject: 'a woman with long black hair',
+      prompt: 'a woman with long black hair stands in a ruined courtyard, cold moonlight',
+    }
+    const out = applyCastToSubject(base, '银月走进废墟。', [silverHair])
+    check(
+      '注入：旧外貌被从 prompt 里剔除',
+      !out.structured.prompt.includes('black hair'),
+      out.structured.prompt
+    )
+    check(
+      '注入：新外貌在 prompt 里',
+      out.structured.prompt.includes('silver white hair'),
+      out.structured.prompt
+    )
+    check(
+      '注入：场景描述保留',
+      out.structured.prompt.includes('ruined courtyard'),
+      out.structured.prompt
+    )
+  }
+
+  {
+    // 整句就是旧 subject 时，不能拼出空场景
+    const base = {
+      ...emptyStructuredPrompt(),
+      subject: 'a woman',
+      prompt: 'a woman',
+    }
+    const out = applyCastToSubject(base, '银月。', [silverHair])
+    check(
+      '注入：prompt 只有旧 subject 时整体替换',
+      out.structured.prompt === silverHair.appearance,
+      out.structured.prompt
+    )
+  }
+
+  {
+    // prompt 不以旧 subject 开头时不做全文替换（避免误伤）
+    const base = {
+      ...emptyStructuredPrompt(),
+      subject: 'a woman',
+      prompt: 'a dark alley where a woman waits, rain falling',
+    }
+    const out = applyCastToSubject(base, '银月。', [silverHair])
+    check(
+      '注入：非开头的 subject 不误删',
+      out.structured.prompt.includes('a woman waits'),
+      out.structured.prompt
+    )
+    check(
+      '注入：新外貌仍然前置',
+      out.structured.prompt.startsWith('silver white hair'),
+      out.structured.prompt
+    )
+  }
+
+  {
+    // prompt 已经以正确 subject 开头时不重复前置
+    const s = 'silver white hair, crimson red eyes'
+    const base = { ...emptyStructuredPrompt(), subject: s, prompt: s + ', in a hall' }
+    const out = applyCastToSubject(base, '银月。', [silverHair])
+    check(
+      '注入：prompt 已含正确主体时不重复',
+      (out.structured.prompt.match(/silver white hair/g) || []).length === 1, out.structured.prompt
+    )
+  }
+
+  {
+    // 其它字段不被改动
+    const base = {
+      ...emptyStructuredPrompt(),
+      subject: 'a woman',
+      action: 'running',
+      environment: 'a cathedral',
+      lighting: 'candlelight',
+      camera: '35mm',
+      style: 'oil painting',
+    }
+    const out = applyCastToSubject(base, '银月。', [silverHair])
+    check('注入：action 不受影响', out.structured.action === 'running', out.structured.action)
+    check('注入：environment 不受影响', out.structured.environment === 'a cathedral')
+    check('注入：lighting 不受影响', out.structured.lighting === 'candlelight')
+    check('注入：camera 不受影响', out.structured.camera === '35mm')
+    check('注入：style 不受影响', out.structured.style === 'oil painting')
+  }
+
+  {
+    // 外貌里的换行与句号应被规整
+    const messy: CastAppearance = {
+      id: 'x',
+      name: 'X',
+      appearance: '  silver hair.\n  red eyes.  ',
+      isPlayer: true,
+    }
+    const out = applyCastToSubject({ ...emptyStructuredPrompt(), subject: 'x' }, 'X 出现。', [messy])
+    check('注入：外貌换行被压平', !out.structured.subject.includes('\n'), out.structured.subject)
+    check('注入：外貌结尾句号被去掉', !out.structured.subject.endsWith('.'), out.structured.subject)
   }
 
   return results

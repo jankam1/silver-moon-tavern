@@ -25,6 +25,12 @@ import {
   parseStructuredPrompt,
   type ParseOutcome,
 } from './structured.js'
+import {
+  applyCastToSubject,
+  buildCastBrief,
+  findMentionedCharacters,
+  type CastAppearance,
+} from './cast.js'
 import { deleteImages, deleteImagesForMessages, loadImages, saveImages } from './store.js'
 
 /**
@@ -178,6 +184,13 @@ type GenerateArgs = {
   turnIndex: number
   /** 故事卡里已知的人名，帮主体识别 */
   knownNames?: string[]
+  /**
+   * 故事卡里的角色外貌。
+   *
+   * 有值时：写进指令让模型参考，解析后再强制覆盖 subject；
+   * 没有时：行为与之前完全一致。
+   */
+  cast?: CastAppearance[]
   /** 画风预设，会拼进提示词 */
   style?: string
   complete?: PromptCompleter
@@ -233,8 +246,26 @@ export const maybeGenerateForMessage = async (args: GenerateArgs): Promise<Gener
 
     if (settings.promptSource === 'llm' && args.complete) {
       try {
+        /*
+         * 只把「这一轮正文里提到过」的角色的外貌交给模型。
+         *
+         * 全量丢给它反而有害：故事卡里可能有十几个角色，
+         * 模型会挑一个不相关的塞进画面。先按正文筛一遍，
+         * 一个都没提到时不传 —— 那说明这一轮画的是场景，不是人。
+         */
+        const mentioned = args.cast
+          ? findMentionedCharacters(args.text, args.cast)
+          : []
+        const castBrief = mentioned.length > 0 ? buildCastBrief(mentioned) : ''
+
         const raw = await args.complete(
-          buildPromptInstruction({ text: args.text, scene, subject, style: args.style })
+          buildPromptInstruction({
+            text: args.text,
+            scene,
+            subject,
+            style: args.style,
+            castBrief,
+          })
         )
         /*
          * 模型回来了不等于格式对了。三条路：
@@ -267,6 +298,28 @@ export const maybeGenerateForMessage = async (args: GenerateArgs): Promise<Gener
       promptSource = 'local'
     }
 
+    /*
+     * 故事卡外貌强制接管 subject。
+     *
+     * 放在这里而不是指令里，是因为模型不一定会照做：
+     * 上面那段 castBrief 只是「建议」，实测模型经常自己另写一套外貌。
+     * 这里是硬覆盖，保证同一个角色每次出图长相一致。
+     *
+     * 只在有结构化字段时生效：没有字段就没有可接管的 subject，
+     * 往本地拼接的字符串里塞外貌会让「来源」变得说不清楚。
+     */
+    let castInjected = false
+    let castNames: string[] = []
+    if (structured && args.cast && args.cast.length > 0) {
+      const applied = applyCastToSubject(structured, args.text, args.cast)
+      if (applied.injected) {
+        structured = applied.structured
+        castInjected = true
+        castNames = applied.injectedNames
+        positive = applied.structured.prompt.trim() || positive
+      }
+    }
+
     // 有结构化字段时才按字段推导负面词；纯本地拼接沿用设置里的固定值
     const negative = structured
       ? deriveNegativePrompt(structured, settings.negativePrompt, '')
@@ -286,6 +339,7 @@ export const maybeGenerateForMessage = async (args: GenerateArgs): Promise<Gener
       negativePrompt: negative,
       ...(structured ? { structured } : {}),
       promptSource,
+      ...(castInjected ? { castInjected: true, castNames } : {}),
       status: 'done',
     })
     return { ok: true, generated: true }
@@ -365,3 +419,5 @@ export { looksPublic, parseAuthHeaders } from './auth.js'
 export { getImageGenSettings, isImageGenReady }
 export { extractScene, shouldGenerate } from './prompt.js'
 export type { GeneratedImage, ImageGenSettings, ConnectionResult } from './types.js'
+export type { CastAppearance, ApplyCastResult } from './cast.js'
+export { applyCastToSubject, buildCastBrief, findMentionedCharacters } from './cast.js'
