@@ -11,6 +11,14 @@ const { version } = JSON.parse(
   readFileSync(new URL('./package.json', import.meta.url), 'utf8')
 ) as { version: string }
 
+/**
+ * 构建 ID：版本号 + 构建时刻的短哈希。
+ *
+ * 每次构建都不同，用来给 Service Worker 的缓存名做版本。
+ * 用日期而不是随机数：出问题能一眼看出是哪个构建。
+ */
+const buildId = `${version}-${new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14)}`
+
 const cssLoader = {
   loader: 'builtin:lightningcss-loader',
   options: { targets },
@@ -21,6 +29,42 @@ type ConfigOptions = {
   apiOrigin?: string
   /** 开发服务器配置，支持本地接口代理 */
   devServer?: Configuration['devServer']
+}
+
+/**
+ * 把构建 ID 注入 sw.js。
+ *
+ * Service Worker 的缓存名必须随每次部署变化，否则 activate 里那句
+ * 「删掉所有非当前版本的缓存」永远删不到东西 —— 名字没变，它认不出新旧。
+ *
+ * 为什么不用运行时时间戳：那会让每次 SW 启动都变，等于每次打开都清缓存，
+ * 反而拖慢启动。要的是「每次构建变一次」，只能在构建期替换。
+ */
+class ServiceWorkerBuildIdPlugin {
+  private readonly buildId: string
+
+  constructor(buildId: string) {
+    this.buildId = buildId
+  }
+
+  apply(compiler: import('@rspack/core').Compiler): void {
+    compiler.hooks.compilation.tap('ServiceWorkerBuildIdPlugin', (compilation) => {
+      compilation.hooks.processAssets.tap(
+        {
+          name: 'ServiceWorkerBuildIdPlugin',
+          stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE,
+        },
+        (assets) => {
+          const asset = assets['sw.js']
+          if (!asset) {
+            return
+          }
+          const updated = asset.source().toString().replaceAll('__BUILD_ID__', this.buildId)
+          compilation.updateAsset('sw.js', new compiler.webpack.sources.RawSource(updated))
+        }
+      )
+    })
+  }
 }
 
 /** 创建构建配置，支持自定义 API 地址和开发服务器选项 */
@@ -92,6 +136,9 @@ export const createConfig = ({
       __API_ORIGIN__: JSON.stringify(apiOrigin),
       'process.env.NODE_ENV': JSON.stringify(dev ? 'development' : 'production'),
     }),
+    // 必须在 CopyRspackPlugin 之前注册：那个负责把 public/ 拷到 dist/，
+    // 我们的替换要作用在拷贝之后的产物上
+    new ServiceWorkerBuildIdPlugin(buildId),
     new rspack.CopyRspackPlugin({
       patterns: [
         { from: path.resolve(root, 'LICENSE'), to: 'LICENSE', toType: 'file' },
