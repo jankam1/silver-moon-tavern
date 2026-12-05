@@ -164,6 +164,30 @@ type HistoryEntry = {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/**
+ * 出图链路的调试日志。
+ *
+ * 项目 lint 禁用 console —— 那条规则是为「别把调试输出留在生产代码里」设的，
+ * 但这个模块的日志是**给用户排查用的**：手机端连不上时，用户没有别的办法
+ * 看到请求到底发了什么、失败在哪一步。
+ *
+ * 所以这里集中开口子，并用一个开关控制：
+ * 只在用户显式打开「调试日志」时才输出（见 types.ts 的 debugLog），
+ * 默认关掉，生产环境不会有噪音。
+ */
+const debugLogEnabled = (settings: Pick<ImageGenSettings, 'debugLog'>): boolean => settings.debugLog
+
+const debug = (
+  settings: Pick<ImageGenSettings, 'debugLog'>,
+  ...args: unknown[]
+): void => {
+  if (!debugLogEnabled(settings)) {
+    return
+  }
+  // eslint-disable-next-line no-console
+  console.log('[imagegen]', ...args)
+}
+
 /** 把 fetch 抛出的 TypeError 翻译成用户能理解的说法 */
 const describeNetworkError = (error: unknown, endpoint: string): Error => {
   const message = error instanceof Error ? error.message : String(error)
@@ -205,6 +229,15 @@ export const runWorkflow = async ({
   const headers = buildRequestHeaders(settings, { 'Content-Type': 'application/json' })
   const { endpoint } = settings
 
+  /*
+   * 调试日志：手机端打不开 devtools 的常规面板，但可以用 Safari 的
+   * 「设置 → Safari → 高级 → Web 检查器」或 Chrome 的 chrome://inspect 连上。
+   * 把工作流原样打出来，能一眼看出提示词有没有写进去、节点号对不对。
+   */
+  debug(settings, 'POST', joinUrl(endpoint, '/prompt'))
+  debug(settings, '工作流:', graph)
+  debug(settings, '正面提示词:', positive)
+
   onProgress?.('提交工作流')
   let submit: Response
   try {
@@ -220,6 +253,7 @@ export const runWorkflow = async ({
 
   if (!submit.ok) {
     const detail = await submit.text().catch(() => '')
+    debug(settings, '/prompt 失败', submit.status, detail.slice(0, 500))
     if (submit.status === 403) {
       throw new Error(
         `服务端拒绝了请求（403）。ComfyUI 默认会拦下不同源的调用，` +
@@ -285,11 +319,13 @@ export const runWorkflow = async ({
         `执行完成但节点 ${settings.saveNode} 没有输出图片，检查「保存节点」设置是否正确`
       )
     }
-    return {
+    const image = {
       filename: first.filename,
       subfolder: first.subfolder ?? '',
       type: first.type ?? 'output',
     }
+    debug(settings, '/history 完成，图片地址:', imageUrl(settings, image))
+    return image
   }
   throw new Error(`等待超时（${Math.round(timeoutMs / 1000)} 秒），工作流可能卡在某个节点`)
 }

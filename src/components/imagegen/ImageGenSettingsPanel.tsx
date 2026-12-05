@@ -380,6 +380,13 @@ export const ImageGenSettingsPanel = () => {
           label="记录提示词"
           hint="点图片能看到这次用的提示词，方便复现和调整"
         />
+
+        <Toggle
+          checked={draft.debugLog}
+          onChange={(debugLog) => patch({ debugLog })}
+          label="调试日志"
+          hint="打开后控制台会打印工作流、提示词与图片地址。手机排查时用 Safari Web 检查器或 chrome://inspect 连上看"
+        />
       </section>
 
       <div className={styles.footer}>

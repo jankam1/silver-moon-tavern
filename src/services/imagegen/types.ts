@@ -73,6 +73,14 @@ export type ImageGenSettings = {
   negativePrompt: string
   /** 出图完成后把提示词记在哪里，便于复现 */
   rememberPrompt: boolean
+  /**
+   * 是否输出调试日志。
+   *
+   * 默认关。打开后每次出图会在控制台打印工作流、提示词、图片地址，
+   * 手机端连 Safari Web 检查器或 chrome://inspect 就能看到。
+   * 排查「点了没反应」时这是唯一能看到内部发生了什么的手段。
+   */
+  debugLog: boolean
 }
 
 /** 按运行环境给出默认值：开发环境走代理，生产环境留空等用户填 */
@@ -93,6 +101,7 @@ export const createDefaultSettings = (isDev: boolean): ImageGenSettings => ({
   cooldownTurns: 2,
   negativePrompt: 'blurry, low quality, watermark, text, deformed',
   rememberPrompt: true,
+  debugLog: false,
 })
 
 /**

@@ -264,3 +264,36 @@
   color: #9db4ff;
   vertical-align: middle;
 }
+
+/* 出图中的按钮：转圈 + 阶段文案 */
+.addButtonBusy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: default;
+  opacity: 0.9;
+}
+
+.addSpinner {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  animation: addSpin 0.7s linear infinite;
+}
+
+@keyframes addSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .addSpinner {
+    animation: none;
+    border-top-color: currentColor;
+    opacity: 0.5;
+  }
+}

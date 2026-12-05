@@ -73,6 +73,15 @@ export const GeneratedImagePanel = memo(function GeneratedImagePanel({
   const running = useImageGenStore((state) => state.running[messageId] === true)
   const progress = useImageGenStore((state) => state.progress[messageId] ?? '')
   const [openId, setOpenId] = useState<string | null>(null)
+  /*
+   * 点击瞬间的本地 loading。
+   *
+   * store 里的 running 要等 runGeneration 开头那一行才置位，
+   * 中间隔着一个异步边界（React 渲染 + zustand 通知）。
+   * 手机上那个间隔足够被感知成「点了没反应」，
+   * 所以这里额外拿一个本地布尔立即点亮按钮。
+   */
+  const [arming, setArming] = useState(false)
 
   // 首次出现时把历史图片读进来（IndexedDB 是异步的）
   useEffect(() => {
@@ -110,9 +119,33 @@ export const GeneratedImagePanel = memo(function GeneratedImagePanel({
 
   const active = openId ? done.find((item) => item.id === openId) : null
 
+  /**
+   * 手动出图：立刻进入 loading，等结果回来再放开。
+   *
+   * 失败时 runGeneration 内部已经弹了 toast，这里不用再重复提示；
+   * 但必须保证 finally 一定放开 loading，否则按钮会永久卡在转圈状态。
+   */
+  const drawNow = async () => {
+    if (arming) {
+      return
+    }
+    setArming(true)
+    try {
+      await generateNow({
+        messageId,
+        text,
+        previousScene: null,
+        knownNames,
+        style,
+      })
+    } finally {
+      setArming(false)
+    }
+  }
+
   return (
     <div className={styles.root}>
-      {running ? (
+      {running || arming ? (
         <div className={styles.skeleton} role="status">
           <div className={styles.shimmer} />
           <span className={styles.progressText}>{progress || '正在出图'}</span>
@@ -175,21 +208,21 @@ export const GeneratedImagePanel = memo(function GeneratedImagePanel({
         </div>
       ) : null}
 
-      {isLast && !running ? (
+      {isLast ? (
         <button
           type="button"
-          className={styles.addButton}
-          onClick={() =>
-            void generateNow({
-              messageId,
-              text,
-              previousScene: null,
-              knownNames,
-              style,
-            })
-          }
+          className={clsx(styles.addButton, (running || arming) && styles.addButtonBusy)}
+          disabled={running || arming}
+          onClick={() => void drawNow()}
         >
-          再画一张
+          {running || arming ? (
+            <>
+              <span className={styles.addSpinner} aria-hidden="true" />
+              {progress || '正在出图…'}
+            </>
+          ) : (
+            '再画一张'
+          )}
         </button>
       ) : null}
 

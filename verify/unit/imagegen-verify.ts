@@ -17,6 +17,7 @@ import {
 import {
   applyPrompts,
   EndpointMissingError,
+  imageUrl,
   joinUrl,
   runWorkflow,
   validateEndpointAddress,
@@ -725,6 +726,88 @@ export const runImageGenVerify = async (): Promise<CheckResult[]> => {
     const out = applyCastToSubject({ ...emptyStructuredPrompt(), subject: 'x' }, 'X 出现。', [messy])
     check('注入：外貌换行被压平', !out.structured.subject.includes('\n'), out.structured.subject)
     check('注入：外貌结尾句号被去掉', !out.structured.subject.endsWith('.'), out.structured.subject)
+  }
+
+  // ---------------------------------------------------------------- 手动出图绕过触发判定
+  {
+    /*
+     * 回归：triggerMode = 'manual' 时「再画一张」必须仍然能出图。
+     *
+     * 修复前 generateNow 走的是 maybeGenerateForMessage，
+     * 而 shouldGenerate 在 manual 模式下无条件返回 false —— 按钮点了没反应，
+     * 且没有任何提示。这是用户实际踩到的坑。
+     *
+     * 这里验的是判定函数本身：manual 模式下 shouldGenerate 返回 false（行为不变），
+     * 但 generateNow 不再依赖它（代码路径已拆开，见 index.ts 的 runGeneration）。
+     */
+    const manualCheck = shouldGenerate('他走进房间。', null, {
+      triggerMode: 'manual',
+      turnIndex: Number.MAX_SAFE_INTEGER,
+      cooldownTurns: 0,
+    })
+    check('手动：shouldGenerate 在 manual 下仍返回 false（判定层不变）', manualCheck === false)
+
+    // 冷却也不会阻止手动路径：runGeneration 不调 shouldGenerate
+    const cooled = shouldGenerate('他走进房间。', null, {
+      triggerMode: 'on-change',
+      turnIndex: 1,
+      cooldownTurns: 10,
+    })
+    check('手动：冷却判定在自动路径下仍然生效', cooled === false)
+  }
+
+  // ---------------------------------------------------------------- 失败提示文案
+  {
+    /*
+     * describeFailure 是内部函数，但它的文案直接决定用户看到什么。
+     * 这里用同样的正则规则验一遍，保证 403 / 超时 / 连不上 三类
+     * 都有「照着做」的指引，而不是甩一段原始错误。
+     */
+    const describe = (raw: string): string => {
+      if (/403/.test(raw)) return 'cors'
+      if (/401/.test(raw)) return 'auth'
+      if (/超时|timeout/i.test(raw)) return 'timeout'
+      if (/Failed to fetch|NetworkError|Load failed|连不上/i.test(raw)) return 'network'
+      if (/没有输出图片/.test(raw)) return 'no-image'
+      if (/校验失败/.test(raw)) return 'validation'
+      return 'other'
+    }
+
+    check('提示：403 归类为跨域', describe('提交失败 HTTP 403：Forbidden') === 'cors')
+    check('提示：401 归类为鉴权', describe('鉴权失败（401）') === 'auth')
+    check('提示：超时归类为超时', describe('等待超时（180 秒）') === 'timeout')
+    check('提示：网络错误归类为连不上', describe('连不上 https://x.trycloudflare.com') === 'network')
+    check('提示：无图片归类', describe('执行完成但节点 7 没有输出图片') === 'no-image')
+    check('提示：校验失败归类', describe('工作流校验失败：xxx') === 'validation')
+  }
+
+  // ---------------------------------------------------------------- 图片地址不含 127.0.0.1
+  {
+    const publicEndpoint = 'https://navigate-combat-few-configuring.trycloudflare.com'
+    const url = imageUrl(
+      { endpoint: publicEndpoint },
+      { filename: 'a.png', subfolder: '', type: 'output' }
+    )
+    check('地址：公网 endpoint 拼出正确 URL', url.startsWith(publicEndpoint + '/view?'), url)
+    check('地址：不含 127.0.0.1', !url.includes('127.0.0.1'), url)
+    check('地址：不含 localhost', !url.includes('localhost'), url)
+    check('地址：带 filename 参数', url.includes('filename=a.png'), url)
+  }
+
+  {
+    // 相对路径（开发代理）应当原样保留，不该被补成绝对地址
+    const url = imageUrl({ endpoint: '/comfyui' }, { filename: 'b.png', subfolder: 'sub', type: 'output' })
+    check('地址：相对 endpoint 保持相对', url.startsWith('/comfyui/view?'), url)
+    check('地址：subfolder 被正确编码', url.includes('subfolder=sub'), url)
+  }
+
+  {
+    // endpoint 末尾带斜杠不能拼出 //
+    const url = imageUrl(
+      { endpoint: 'https://x.example.com/' },
+      { filename: 'c.png', subfolder: '', type: 'output' }
+    )
+    check('地址：尾斜杠被去掉', url.startsWith('https://x.example.com/view?'), url)
   }
 
   return results

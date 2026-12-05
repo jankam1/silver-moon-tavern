@@ -74,6 +74,7 @@ const normalize = (input: unknown): ImageGenSettings => {
     cooldownTurns: num('cooldownTurns', base.cooldownTurns, 0, 20),
     negativePrompt: str('negativePrompt', base.negativePrompt),
     rememberPrompt: bool('rememberPrompt', base.rememberPrompt),
+    debugLog: bool('debugLog', base.debugLog),
   }
 }
 

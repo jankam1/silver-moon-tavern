@@ -28,5 +28,7 @@ declare const styles: {
   readonly "lightboxFieldValue": string;
   readonly "lightboxNegative": string;
   readonly "lightboxTag": string;
+  readonly "addButtonBusy": string;
+  readonly "addSpinner": string;
 };
 export = styles;

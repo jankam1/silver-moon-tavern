@@ -19,6 +19,7 @@ import {
   sanitizePrompt,
   shouldGenerate,
 } from './prompt.js'
+import { showToast } from '../../components/base/toastState.js'
 import { EndpointMissingError, runWorkflow } from './client.js'
 import {
   deriveNegativePrompt,
@@ -204,6 +205,12 @@ type GenerateArgs = {
  * 它挂了不该让玩家看不到正文。但「未配置地址」是例外中的例外——
  * 那种情况根本不该走到这里，直接返回原因让 UI 决定怎么提示。
  */
+/**
+ * 自动触发入口：先过触发判定，再交给 runGeneration。
+ *
+ * 触发不满足时**不弹 toast**：那是正常行为（同一场景不出第二张图），
+ * 弹提示只会变成噪音。真正需要用户知道的是「已经开始画了但其实失败了」。
+ */
 export const maybeGenerateForMessage = async (args: GenerateArgs): Promise<GenerateOutcome> => {
   const ready = checkReady()
   if (!ready.ok) {
@@ -220,10 +227,35 @@ export const maybeGenerateForMessage = async (args: GenerateArgs): Promise<Gener
     return { ok: false, reason: 'trigger', message: '这一轮没有触发条件' }
   }
 
+  return runGeneration(args)
+}
+
+/**
+ * 真正干活的那一段：写提示词 → 提交工作流 → 轮询 → 落记录。
+ *
+ * 自动与手动两条入口共用它，区别只在于「谁决定要不要跑」。
+ * 失败一律弹 toast：手机上没法开控制台，静默失败等于让用户干瞪眼。
+ */
+const runGeneration = async (
+  args: Omit<GenerateArgs, 'turnIndex'> & { turnIndex?: number }
+): Promise<GenerateOutcome> => {
+  const ready = checkReady()
+  if (!ready.ok) {
+    return ready
+  }
+
+  const settings = getImageGenSettings()
   const scene = extractScene(args.text)
   const subject = extractSubject(args.text, args.knownNames)
   args.onScene?.(scene)
 
+  /*
+   * 立刻点亮 loading。
+   *
+   * 这一步必须发生在任何 await 之前：后面写提示词要等模型（最长 3 秒）、
+   * 提交与轮询要等 ComfyUI（几秒到几分钟）。如果等这些都做完了才显示转圈，
+   * 用户点完按钮会有一段时间完全不知道发生了什么。
+   */
   setRunning(args.messageId, true, '准备提示词')
   const imageId = `img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   const placeholder: GeneratedImage = {
@@ -344,23 +376,67 @@ export const maybeGenerateForMessage = async (args: GenerateArgs): Promise<Gener
     })
     return { ok: true, generated: true }
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+
     /*
      * 中途地址被清空时会抛 EndpointMissingError。
      * 这种情况下占位图不该留在界面上——它不是「失败了」，而是「条件没了」。
      */
     if (error instanceof EndpointMissingError) {
       await removeMessageImages(args.messageId)
-      return { ok: false, reason: 'no-endpoint', message: error.message }
+      showToast('生图失败：' + message)
+      return { ok: false, reason: 'no-endpoint', message }
     }
+
+    /*
+     * 失败必须看得见。
+     *
+     * 手机上没法开控制台，静默失败等于让用户干瞪眼——
+     * 他只会看到「点了没反应」，然后怀疑是按钮坏了。
+     * 所以这里同时做两件事：界面留一条错误记录（可点重试），
+     * 以及弹一条 toast（即使那块区域被滚出屏幕也能看到）。
+     */
+    const summary = describeFailure(message)
     upsert(args.messageId, {
       ...placeholder,
       status: 'error',
-      error: (error as Error).message,
+      error: message,
     })
+    showToast(summary)
     return { ok: true, generated: false }
   } finally {
     setRunning(args.messageId, false)
   }
+}
+
+/**
+ * 把底层错误翻译成「用户能照着做的一句话」。
+ *
+ * 原始错误里常常带着整段 HTML 或堆栈，直接弹出来没用。
+ * 这里只抓最关键的几类，其余原样截断——宁可简短，
+ * 也不要让 toast 变成一屏看不懂的技术文本。
+ */
+const describeFailure = (raw: string): string => {
+  if (/403/.test(raw)) {
+    return '生图失败：服务端拒绝（403）。检查 ComfyUI 是否用 --enable-cors-header 启动'
+  }
+  if (/401/.test(raw)) {
+    return '生图失败：鉴权未通过（401）。检查设置里的 API Token / Header'
+  }
+  if (/超时|timeout/i.test(raw)) {
+    return '生图超时：ComfyUI 没在规定时间内完成，检查工作流是否卡住'
+  }
+  if (/Failed to fetch|NetworkError|Load failed|连不上/i.test(raw)) {
+    return '生图失败：连不上 ComfyUI。检查地址是否可达、隧道是否还在'
+  }
+  if (/没有输出图片/.test(raw)) {
+    return '生图失败：工作流跑完了但没有图片，检查「保存节点」设置'
+  }
+  if (/校验失败/.test(raw)) {
+    return '生图失败：工作流校验不通过，检查节点号与工作流是否匹配'
+  }
+  const short = raw.length > 90 ? raw.slice(0, 90) + '…' : raw
+  return '生图失败：' + short
 }
 
 /** 手动补一张：忽略冷却与触发模式，但仍然要求已配置地址与工作流 */
@@ -371,18 +447,20 @@ export const generateNow = async (
   if (!ready.ok) {
     return ready
   }
-  const settings = getImageGenSettings()
-  // 借用 every-turn 的语义绕过冷却，但对空正文仍然拒绝
   if (!args.text.trim()) {
     return { ok: false, reason: 'trigger', message: '这条回复没有可画的正文' }
   }
-  return maybeGenerateForMessage({
-    ...args,
-    turnIndex: Number.MAX_SAFE_INTEGER,
-    previousScene: null,
-    // 手动路径不受 triggerMode 限制
-    ...(settings.triggerMode === 'manual' ? {} : {}),
-  })
+  /*
+   * 手动路径必须完全绕开 shouldGenerate。
+   *
+   * 之前是「传一个很大的 turnIndex 假装无冷却」，但 shouldGenerate 在
+   * triggerMode === 'manual' 时会直接返回 false —— 也就是说，
+   * 用户把触发时机设成「只手动」之后，「再画一张」这个按钮永远点不出图。
+   * 更糟的是它静默返回 reason='trigger'，界面什么提示都没有。
+   *
+   * 所以手动路径直接调 runGeneration，不经过触发判定。
+   */
+  return runGeneration({ ...args, previousScene: null })
 }
 
 /**

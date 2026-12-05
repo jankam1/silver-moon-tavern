@@ -31,6 +31,26 @@ Windows 的 ComfyUI Desktop 用户：找到启动脚本或快捷方式，在参�
 
 启动后确认能访问：浏览器打开 `http://127.0.0.1:8188` 能看到界面就行。
 
+### ComfyUI Desktop 怎么开跨域
+
+Desktop 版没有命令行可以敲参数，要改它的配置文件：
+
+    %APPDATA%\Comfy Desktop\installations.json
+
+找到你自己那个实例（status 是 installed、installPath 指向你的安装目录），
+改它的 launchArgs 字段，末尾加上 --enable-cors-header：
+
+    "launchArgs": "--enable-manager --lowvram --use-sage-attention --enable-cors-header"
+
+改完**完全退出 Desktop 再重新打开**（托盘图标右键退出，不是关窗口）。
+
+验证：
+
+    curl -s http://127.0.0.1:8188/system_stats
+
+看返回里的 argv 数组，有 --enable-cors-header 就对了。
+建议先备份这个 json，Desktop 更新时可能重写它。
+
 ### 走代理（不需要开跨域）
 
 如果你把 ComfyUI 挂在反向代理后面（nginx / Caddy），并且**页面和 ComfyUI 同源**
@@ -306,6 +326,35 @@ cloudflared tunnel --url http://127.0.0.1:8188
 设置里可以改触发时机（场景变化 / 每轮 / 只手动）、每轮张数、最小间隔。
 
 ---
+
+### 点了「再画一张」没反应怎么办
+
+先打开设置的**调试日志**开关，再点一次，然后连控制台看输出：
+
+- iOS Safari：设置 → Safari → 高级 → 打开「Web 检查器」，用数据线连 Mac
+- Android Chrome：电脑打开 chrome://inspect，手机开 USB 调试
+
+日志会打印：
+
+    [imagegen] POST https://xxx.trycloudflare.com/prompt
+    [imagegen] 工作流: { ... }
+    [imagegen] 正面提示词: ...
+    [imagegen] /history 完成，图片地址: https://xxx.trycloudflare.com/view?...
+
+按停在哪一步判断：
+
+| 停在哪 | 原因 |
+|---|---|
+| 没有 POST 那行 | 地址没填、开关没开，或点的是历史消息上的按钮 |
+| 有 POST 但立刻失败 | 403 跨域 / 401 鉴权 / 网络不通，看 toast 提示 |
+| 提交成功但一直没 /history | 工作流卡住，或隧道断了 |
+| 有地址但图不显示 | 隧道断了，或该地址需要鉴权（img 不带 Header） |
+
+失败时界面同时做三件事：按钮转圈、弹 toast 说明原因、
+在图片位置留一条带「重试」的错误记录。
+
+如果触发时机设成了「只手动」，「再画一张」必须能用——
+那是唯一的手动入口，该路径已绕开触发判定，不受冷却与模式影响。
 
 ## 十、已知限制
 
