@@ -103,7 +103,7 @@ import {
   maybeGenerateForMessage,
   type PromptCompleter,
 } from '../imagegen/index.js'
-import { getImageGenSettings } from '../imagegen/settings.js'
+import { isImageGenReady } from '../imagegen/settings.js'
 
 /**
  * 兜底模型。
@@ -2418,8 +2418,13 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
      * 只对正常完成的回复出图：stopped / error 的正文是残缺的，
      * 拿它写提示词会画出半截场景。
      */
-    const imageGen = getImageGenSettings()
-    if (imageGen.enabled && reply.status === 'done') {
+    /*
+     * BYOC 守卫：没填 ComfyUI 地址就完全不出图。
+     *
+     * 判断放在这里而不是只放在设置面板里，因为地址可能在生成过程中被清空；
+     * 真正的请求拦截由 imagegen 内部的 checkReady 兜底，这里是省掉无用调用。
+     */
+    if (isImageGenReady() && reply.status === 'done') {
       const text = replyPlainText(reply)
       if (text) {
         const session = getSession(sessionId)

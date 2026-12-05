@@ -1,84 +1,259 @@
-# 出图接入
+# 出图接入（BYOC：自带算力）
 
-把 ComfyUI 的 MOSS-Image 接进文字游戏的叙事流：每写一段，按场景自动出一张图。
+本站**不提供**出图算力。想用「写到场景自动出图」，你得自己有一台跑着 ComfyUI 的机器，
+并把地址填进设置里。下面是从零到能出图的完整路径。
 
-## 它做什么
+---
 
-1. 一条回复写完 → 从正文里认出「镜头（场景）」和「主体（谁）」
-2. 判断这一轮的场景有没有真的变化（相似度比对，不是每轮都画）
-3. 让主对话的模型把这段中文场景写成一条英文提示词
-4. 提交给 ComfyUI 的 MOSS-Image 工作流
-5. 图片挂在回复下方，点开看大图、看提示词、下载
+## 一、先搞清楚你在哪种场景
 
-## 为什么需要代理
+| 场景 | 地址填什么 | 需要开跨域吗 |
+|---|---|---|
+| 本机开发（`pnpm dev`） | `/comfyui`（默认值，走开发代理） | 不需要 |
+| ComfyUI 在你自己电脑，页面也在本机 | `http://127.0.0.1:8188` | **需要** |
+| ComfyUI 在局域网另一台机器 | `http://192.168.x.x:8188` | **需要** |
+| 通过 Cloudflare Tunnel 公网暴露 | `https://xxx.trycloudflare.com` | **需要** |
 
-ComfyUI 有一个 origin 校验中间件（`server.py` 的 `create_origin_only_middleware`）：只要请求的 Host 与 Origin 域名不一致，直接返回 403。
+「需要开跨域」指的是启动 ComfyUI 时加 `--enable-cors-header`。原因见第四节。
 
-页面跑在 `localhost:8090`、ComfyUI 在 `127.0.0.1:8188`，浏览器直连必然被拦。
+---
 
-所以 `rspack.config.ts` 里加了代理：
+## 二、启动 ComfyUI
+
+### 本机直接连（最简单）
+
+```bash
+python main.py --enable-cors-header
+```
+
+Windows 的 ComfyUI Desktop 用户：找到启动脚本或快捷方式，在参数里加这一项；
+或者用命令行进到 ComfyUI 目录手动启动。
+
+启动后确认能访问：浏览器打开 `http://127.0.0.1:8188` 能看到界面就行。
+
+### 走代理（不需要开跨域）
+
+如果你把 ComfyUI 挂在反向代理后面（nginx / Caddy），并且**页面和 ComfyUI 同源**
+（比如都在 `https://yourdomain.com` 下的不同路径），那就不用开 `--enable-cors-header`。
+
+这时候填代理后的地址，例如 `https://yourdomain.com/comfyui`。
+
+---
+
+## 三、公网暴露：Cloudflare Tunnel
+
+> ⚠️ 先把第四节的安全警告读完再动手。
+
+### 1. 装 cloudflared
+
+Windows：
+
+```powershell
+winget install --id Cloudflare.cloudflared
+```
+
+macOS：
+
+```bash
+brew install cloudflared
+```
+
+Linux：去 [Cloudflare 的下载页](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
+按发行版选包，或者用官方源。
+
+### 2. 临时隧道（不用域名，最省事）
+
+```bash
+cloudflared tunnel --url http://127.0.0.1:8188
+```
+
+输出里会给你一个随机域名，形如：
 
 ```
-/comfyui/*  →  http://127.0.0.1:8188/*
+https://random-words-here.trycloudflare.com
 ```
 
-设置里的地址默认填 `/comfyui`，走同源路径。
+把它填进设置里的 Endpoint。**这个域名每次重启都会变**，只适合临时试用。
 
-`changeOrigin` 必须关掉——开了会改写 Host，请求反而落进 403 分支。
+### 3. 固定域名隧道（长期用）
 
-**生产部署**：静态站点没有开发服务器，需要自己在反向代理（nginx / Caddy）里配同样的转发规则。或者启动 ComfyUI 时加 `--enable-cors-header` 并接受它放宽跨域检查。
+需要一个自己的域名托管在 Cloudflare：
 
-## 配置
+```bash
+cloudflared tunnel login
+cloudflared tunnel create comfy
+cloudflared tunnel route dns comfy comfy.yourdomain.com
+cloudflared tunnel run --url http://127.0.0.1:8188 comfy
+```
 
-设置 → 出图。
+这样就有了固定地址 `https://comfy.yourdomain.com`。
 
-| 项 | 说明 |
+### 4. 还要开跨域
+
+隧道转发的是服务端请求，浏览器仍然是从 `本站域名` 跨域访问 `trycloudflare.com`。
+所以 ComfyUI 那边还是要 `--enable-cors-header`：
+
+```bash
+python main.py --enable-cors-header
+cloudflared tunnel --url http://127.0.0.1:8188
+```
+
+---
+
+## 四、⚠️ 安全警告
+
+**把 ComfyUI 裸奔到公网极度危险。** 这不是客套话，具体风险如下：
+
+### 别人能用你的什么
+
+| 接口 | 风险 |
 |---|---|
-| 地址 | 默认 `/comfyui`，旁有「测试连接」 |
-| 工作流 JSON | ComfyUI 里导出的 **API 格式**（不是界面版） |
-| 提示词节点 | 正面提示词写进哪个节点的哪个字段 |
-| 负面节点 | 可空；留空就不写负面 |
-| 保存节点 | 从哪个 SaveImage 取图 |
-| 提示词来源 | 模型写（贴合场景，多一次短请求） / 本地拼（不花钱，质量一般） |
-| 触发时机 | 场景变化时 / 每轮都画 / 只手动 |
+| `POST /prompt` | 任何人都能提交任意工作流，把你的显卡跑满 |
+| `GET /view` | 能读到你 output 目录里的所有历史文件 |
+| `/history`、`/queue` | 能看到你生成的每一张图和每一条提示词 |
+| 装了自定义节点的实例 | 部分节点能读写本地文件、拉取远程 URL，等于给了别人半个 shell |
 
-点「填入 MOSS-Image 预设」会自动带上当前这套 4 步加速工作流和对应节点号。
+### 至少做到这几条
 
-工作流 JSON 填进去后旁边会立刻显示校验结果（共几个节点、提示词会写进哪个节点），不用等第一次出图才发现节点号填错。
+1. **配鉴权**。设置面板里的「API Token / 鉴权 Header」就是干这个的：
+   - 填纯文本 → 发 `Authorization: Bearer <值>`
+   - 填 JSON → `{"X-Api-Key":"你的密钥"}`
+   
+   然后让 ComfyUI 前面的反向代理校验这个头。**注意：ComfyUI 本身不校验自定义头**，
+   你需要 nginx / Caddy / Cloudflare Access 在它前面挡一道。
 
-## 工作流要求
+2. **不要分享地址**。临时隧道域名一旦泄露就等于把机器交出去。
 
-必须是 **API 格式**：
+3. **用完就关**。`Ctrl+C` 停掉 cloudflared 是最有效的防护。
 
-- ComfyUI 界面里：设置 → 开启开发者模式 → 菜单「导出（API）」。
-- 顶层是节点 id 到 `{class_type, inputs}` 的映射，不是 `{nodes, links}` 那种界面格式。
-- 两种包装都被识别：直接是节点表，或包在 `{"prompt": {...}}` 里。
+4. **自己用就别开公网**。如果只是想在手机上用，用 Tailscale 建私有网络，
+   或者干脆就在同一台机器上用。只有你要给别人访问时才值得开隧道。
 
-## 已知限制
+5. **只放行 ComfyUI 端口**，别顺手把整个机器暴露出去。
 
-**图片只记文件名，不存二进制。** 原件在 ComfyUI 的 output 目录里，索引存在 IndexedDB 里。ComfyUI 那边清理了 output，历史图片就会失效。想长期保留请用「下载原图」。
+### 一个必须知道的限制
 
-**场景识别是字面规则。** 靠「走进 / 来到 / 窗外」这类线索词和地点名词判断镜头有没有动，不理解语义。误判的表现是「该画的时候没画」或「同一个场景画两次」。调「最少间隔（轮）」可以压住后者。
+**`<img src>` 无法携带自定义 Header。** 这是浏览器规范，不是实现缺陷。
 
-**提示词写手用的是主对话的同一个 Key。** 不支持单独配一个便宜的模型。
+所以如果你靠 Header 做鉴权，**能出图但看不到图**——图片请求不带鉴权头会被拦。
 
-**冷却按会话轮数算，不是按时间。** 玩家连着点「再画一张」不会受冷却限制（那是手动路径，故意的）。
+正确做法是把鉴权放在**穿透层**（Cloudflare Access、VPN、Basic Auth），
+让浏览器发起的静态资源请求也能通过。前端 Header 只覆盖了 `/prompt` 和 `/history` 这类
+程序发起的请求。
 
-## 关掉它
+---
 
-设置 → 出图 → 取消勾选「启用出图」。之后不会发出任何请求，正文显示完全不受影响。
+## 五、准备 ComfyUI 工作流
 
-要彻底移除：删掉 `src/services/imagegen/` 和 `src/components/imagegen/`，再回退 `store.ts` 里 `streamReply` 的 finally 块、`AssistantMessage.tsx` 里的面板、设置对话框的分区项，以及 `rspack.config.ts` 的 proxy。这些改动都是独立的，主程序不依赖它们。
+出图需要一份**API 格式**的工作流 JSON。
 
-## 文件
+### 导出
 
-| 位置 | 作用 |
+1. 在 ComfyUI 界面里搭好一个能正常出图的工作流
+2. 打开设置 → 找到「开发者模式」（Dev Mode），打开它
+3. 回到画布，菜单里会多出「导出（API）」
+4. 存成 JSON
+
+**必须用 API 格式**，不是「导出」或「导出工作流」那种界面格式。
+区别看顶层结构：
+
+```json
+// API 格式（要的这个）
+{ "3": { "class_type": "KSampler", "inputs": { ... } } }
+
+// 界面格式（不对）
+{ "nodes": [...], "links": [...] }
+```
+
+### 找到提示词节点 ID
+
+打开导出的 JSON，找 `class_type` 是 `CLIPTextEncode` 的节点：
+
+```json
+{
+  "10": {
+    "class_type": "CLIPTextEncode",
+    "inputs": { "text": "原来的提示词", "clip": ["2", 0] }
+  }
+}
+```
+
+这里的 `"10"` 就是要填进「提示词节点」的值，字段名一般是 `text`。
+
+方形（正面）那个填「提示词节点」，负面那个填「负面节点」。
+找到输出图片的节点（`SaveImage`），把它的 id 填进「保存节点」。
+
+### 填进设置
+
+把 JSON 整段粘进「API 格式 JSON」，填好三个节点号，旁边的校验会立刻告诉你对不对：
+
+- ✅ `共 N 个节点，提示词将写入节点 10`
+- ❌ `找不到节点 "10"` / `节点 "10" 里没有字段 "text"`
+
+### 用内置预设
+
+设置里有「填入 MOSS-Image 预设」按钮，会带上一套 4 步加速的 MOSS 工作流
+和对应的节点号。前提是你有这三个模型：
+
+| 位置 | 文件 |
 |---|---|
-| `src/services/imagegen/types.ts` | 配置与数据结构 |
-| `src/services/imagegen/settings.ts` | 独立的 localStorage 存储（不污染主配置） |
-| `src/services/imagegen/client.ts` | ComfyUI 提交 / 轮询 / 取图 |
-| `src/services/imagegen/prompt.ts` | 场景与主体识别、本地提示词、LLM 指令 |
-| `src/services/imagegen/store.ts` | 按消息 id 存图片记录（IndexedDB） |
-| `src/services/imagegen/index.ts` | 编排：判断 → 写提示词 → 生成 |
-| `src/components/imagegen/ImageGenSettingsPanel.tsx` | 设置面板 |
-| `src/components/messages/GeneratedImagePanel.tsx` | 消息内的图片展示与灯箱 |
+| `models/diffusion_models/` | `moss_image_sft_int8_convrot.safetensors` |
+| `models/text_encoders/` | `qwen3.5_9b_w4a8_gptq.safetensors` |
+| `models/vae/` | `flux2-vae_small.safetensors` |
+
+---
+
+## 六、测试与排错
+
+填完地址点「测试连接」，它会请求 `{endpoint}/system_stats`。失败时按提示动作：
+
+| 提示 | 含义 | 怎么办 |
+|---|---|---|
+| **被拒绝（403）** | 服务端的跨域检查拦下了 | 用 `--enable-cors-header` 重启 ComfyUI |
+| **被拒绝（401）** | 鉴权不对 | 检查 Token / Header |
+| **超时** | 8 秒没响应 | 查网络、查隧道是否还活着 |
+| **连不上** | 域名解析不到 / 服务没起 | 地址写错，或 ComfyUI 没运行 |
+| **地址有误** | 格式问题 | 必须以 `http://` 或 `https://` 开头 |
+| **不是 ComfyUI** | 能访问但不是 ComfyUI | 地址指向了别的服务 |
+
+---
+
+## 七、运行机制
+
+不是每轮都画，触发逻辑是：
+
+1. 从回复正文里认出「镜头」（`走进` / `窗外` 这类线索词 + 地点名词）
+2. 跟上一次的场景做相似度比对，低于阈值才算「换了场景」
+3. 让主对话的模型把中文场景写成英文提示词
+4. 提交工作流，轮询到出图
+5. 图片挂在回复下方
+
+设置里可以改触发时机（场景变化 / 每轮 / 只手动）、每轮张数、最小间隔。
+
+---
+
+## 八、已知限制
+
+**图片只记文件名，不存二进制。** 原件在你 ComfyUI 的 output 目录，本站只记了引用。
+你的 ComfyUI 清理了 output，历史图片就会失效。要保留请点「下载原图」。
+
+**改地址会清空本地的出图记录。** 因为记录指向的是旧服务器的文件名，留着也取不到。
+不会动你 ComfyUI 那边的文件。
+
+**场景识别是字面规则。** 靠线索词判断，不理解语义。误判表现为「该画没画」或
+「同一场景画两次」，调「最少间隔」能压住后者。
+
+**提示词写手用主对话的同一个 Key。** 不支持单独配便宜模型。
+
+**显存决定速度。** 文本编码器和主模型如果装不下两份，每张图都要换入换出，
+4 步也可能要七八秒，这不是算法问题。
+
+---
+
+## 九、关掉它
+
+设置 → 出图 → 取消勾选「启用出图」，或把地址清空。之后不会发出任何请求。
+
+要彻底移除代码：删 `src/services/imagegen/` 与 `src/components/imagegen/`，
+回退 `store.ts` 的 `streamReply` finally 块、`AssistantMessage.tsx` 的面板挂载、
+设置对话框的分区项。主程序不依赖这些。

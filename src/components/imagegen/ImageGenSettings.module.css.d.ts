@@ -12,6 +12,7 @@ declare const styles: {
   readonly "result": string;
   readonly "ok": string;
   readonly "bad": string;
+  readonly "warn": string;
   readonly "grid2": string;
   readonly "row": string;
   readonly "checkbox": string;
@@ -20,5 +21,8 @@ declare const styles: {
   readonly "rowHint": string;
   readonly "footer": string;
   readonly "presetLink": string;
+  readonly "notice": string;
+  readonly "noticeTitle": string;
+  readonly "noticeBody": string;
 };
 export = styles;

@@ -13,3 +13,6 @@ declare module 'prismjs/components/*' {}
 
 /** KaTeX 化学公式扩展通过副作用注册到 KaTeX */
 declare module 'katex/contrib/mhchem' {}
+
+/** 构建时的环境标记，由 rspack 的 DefinePlugin 静态注入 */
+declare const process: { env: { NODE_ENV?: string } }

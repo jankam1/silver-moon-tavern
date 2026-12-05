@@ -152,3 +152,38 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+
+/* 未配置地址时的提示条 */
+.notice {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.28));
+  background: var(--surface-2, rgba(127, 127, 127, 0.08));
+}
+
+.noticeTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1, inherit);
+}
+
+.noticeBody {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2, rgba(127, 127, 127, 0.95));
+}
+
+.warn {
+  color: var(--warning, #c9821f);
+}
+
+.help code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface-3, rgba(127, 127, 127, 0.14));
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}

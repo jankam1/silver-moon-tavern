@@ -1,10 +1,11 @@
 import { memo, useEffect, useState } from 'react'
 import clsx from 'clsx'
 import {
-  hydrateImages,
   generateNow,
+  hydrateImages,
   imageUrl,
   removeMessageImages,
+  useImageGenAvailable,
   useImageGenSettings,
   useImageGenStore,
 } from '../../services/imagegen/index.js'
@@ -18,8 +19,9 @@ import styles from './GeneratedImagePanel.module.css'
  * - 正在生成：骨架，带当前阶段的文案（提交 / 等待 N 秒）
  * - 失败：一行错误 + 重试按钮，不占空间
  *
- * 只在「最后一条回复」上给「再来一张」，历史消息里不放动作按钮，
- * 否则翻历史时会满屏按钮。
+ * BYOC 下最重要的规则：**没配地址就整个不渲染**。
+ * 这不是权限问题，而是「本站不提供算力」——没有地址就没有功能，
+ * 显示一个点了会失败的按钮只会让人困惑。
  */
 
 type Props = {
@@ -46,6 +48,7 @@ export const GeneratedImagePanel = memo(function GeneratedImagePanel({
   knownNames,
   style,
 }: Props) {
+  const available = useImageGenAvailable()
   const settings = useImageGenSettings()
   const images = useImageGenStore((state) => state.byMessage[messageId])
   const running = useImageGenStore((state) => state.running[messageId] === true)
@@ -54,10 +57,10 @@ export const GeneratedImagePanel = memo(function GeneratedImagePanel({
 
   // 首次出现时把历史图片读进来（IndexedDB 是异步的）
   useEffect(() => {
-    if (!images) {
+    if (available && !images) {
       void hydrateImages(messageId)
     }
-  }, [messageId, images])
+  }, [available, messageId, images])
 
   // 灯箱打开时按 Esc 关闭
   useEffect(() => {
@@ -73,20 +76,19 @@ export const GeneratedImagePanel = memo(function GeneratedImagePanel({
     return () => window.removeEventListener('keydown', onKey)
   }, [openId])
 
-  if (!settings.enabled) {
+  // 未配置地址 = 功能未开通，整块不渲染
+  if (!available) {
     return null
   }
+
   const list = images ?? []
+  const done = list.filter((item) => item.status === 'done')
   const failures = list.filter((item) => item.status === 'error')
 
-  if (!running && list.length === 0 && !isLast) {
-    return null
-  }
-  if (!running && list.filter((item) => item.status === 'done').length === 0 && !isLast) {
+  if (!running && done.length === 0 && failures.length === 0 && !isLast) {
     return null
   }
 
-  const done = list.filter((item) => item.status === 'done')
   const active = openId ? done.find((item) => item.id === openId) : null
 
   return (

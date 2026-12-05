@@ -14,8 +14,20 @@ import {
   sanitizePrompt,
   shouldGenerate,
 } from '../../src/services/imagegen/prompt.js'
-import { applyPrompts, validateWorkflow } from '../../src/services/imagegen/client.js'
-import { DEFAULT_IMAGEGEN_SETTINGS, type ImageGenSettings } from '../../src/services/imagegen/types.js'
+import {
+  applyPrompts,
+  EndpointMissingError,
+  joinUrl,
+  runWorkflow,
+  validateEndpointAddress,
+  validateWorkflow,
+} from '../../src/services/imagegen/client.js'
+import { parseAuthHeaders, buildRequestHeaders, looksPublic } from '../../src/services/imagegen/auth.js'
+import {
+  createDefaultSettings,
+  isEndpointConfigured,
+  type ImageGenSettings,
+} from '../../src/services/imagegen/types.js'
 
 export type CheckResult = { name: string; ok: boolean; detail: string }
 
@@ -31,7 +43,7 @@ const workflowJson = JSON.stringify({
   7: { class_type: 'SaveImage', inputs: { filename_prefix: 'x' } },
 })
 
-const base: ImageGenSettings = { ...DEFAULT_IMAGEGEN_SETTINGS, workflowJson }
+const base: ImageGenSettings = { ...createDefaultSettings(true), workflowJson }
 
 const count = (haystack: string, needle: string): number =>
   haystack.split(needle).length - 1
@@ -218,6 +230,116 @@ export const runImageGenVerify = async (): Promise<CheckResult[]> => {
   })
   const wrappedGraph = applyPrompts(wrapped, base, 'POS', 'NEG')
   check('改写：兼容 prompt 包裹格式', fieldOf(wrappedGraph, '10', 'text') === 'POS')
+
+  // ---------------------------------------------------------------- BYOC：默认值随环境
+  const devDefaults = createDefaultSettings(true)
+  check('BYOC：开发环境默认走 /comfyui 代理', devDefaults.endpoint === '/comfyui', devDefaults.endpoint)
+
+  const prodDefaults = createDefaultSettings(false)
+  check('BYOC：生产环境默认 endpoint 为空', prodDefaults.endpoint === '', JSON.stringify(prodDefaults.endpoint))
+
+  // ---------------------------------------------------------------- BYOC：地址是否配置
+  check('BYOC：空串判为未配置', isEndpointConfigured({ endpoint: '' }) === false)
+  check('BYOC：纯空白判为未配置', isEndpointConfigured({ endpoint: '   ' }) === false)
+  check('BYOC：有地址判为已配置', isEndpointConfigured({ endpoint: 'https://x.trycloudflare.com' }) === true)
+
+  // ---------------------------------------------------------------- BYOC：地址格式
+  check('地址：相对路径允许（开发代理）', validateEndpointAddress('/comfyui').ok === true)
+  check('地址：https 允许', validateEndpointAddress('https://a.trycloudflare.com').ok === true)
+  check('地址：http 允许', validateEndpointAddress('http://192.168.1.5:8188').ok === true)
+  check('地址：空串拒绝', validateEndpointAddress('').ok === false)
+  check('地址：缺少协议拒绝', validateEndpointAddress('a.trycloudflare.com').ok === false)
+  check('地址：非法协议拒绝', validateEndpointAddress('ftp://x').ok === false)
+  check('地址：胡写拒绝', validateEndpointAddress('http://').ok === false)
+  check('地址：joinUrl 去掉重复斜杠', joinUrl('https://x.com/', '/prompt') === 'https://x.com/prompt')
+  check('地址：joinUrl 保留路径前缀', joinUrl('/comfyui', '/system_stats') === '/comfyui/system_stats')
+
+  // ---------------------------------------------------------------- BYOC：未配置时请求被拦截
+  {
+    let threw: unknown = null
+    try {
+      await runWorkflow({ settings: { ...base, endpoint: '' }, positive: 'p', negative: 'n' })
+    } catch (error) {
+      threw = error
+    }
+    check(
+      'BYOC：endpoint 为空时 runWorkflow 抛出 EndpointMissingError',
+      threw instanceof EndpointMissingError,
+      String(threw)
+    )
+  }
+
+  {
+    let threw: unknown = null
+    try {
+      await runWorkflow({ settings: { ...base, endpoint: '   ' }, positive: 'p', negative: 'n' })
+    } catch (error) {
+      threw = error
+    }
+    check(
+      'BYOC：endpoint 全空白时同样被拦截',
+      threw instanceof EndpointMissingError,
+      String(threw)
+    )
+  }
+
+  {
+    let threw: unknown = null
+    try {
+      await runWorkflow({ settings: { ...base, endpoint: 'not-a-url' }, positive: 'p', negative: 'n' })
+    } catch (error) {
+      threw = error
+    }
+    check(
+      'BYOC：非法地址在发请求前被拒绝',
+      threw instanceof Error && /地址无效/.test(threw.message),
+      threw instanceof Error ? threw.message : String(threw)
+    )
+  }
+
+  // ---------------------------------------------------------------- 鉴权 Header
+  check('鉴权：空串不产生 Header', Object.keys(parseAuthHeaders('').headers).length === 0)
+  check('鉴权：纯空白不产生 Header', Object.keys(parseAuthHeaders('   ').headers).length === 0)
+  check(
+    '鉴权：纯文本转成 Bearer',
+    parseAuthHeaders('abc123').headers['Authorization'] === 'Bearer abc123',
+    JSON.stringify(parseAuthHeaders('abc123').headers)
+  )
+  check(
+    '鉴权：JSON 对象原样展开',
+    parseAuthHeaders('{"X-Api-Key":"k","X-Team":"t"}').headers['X-Api-Key'] === 'k' &&
+      parseAuthHeaders('{"X-Api-Key":"k","X-Team":"t"}').headers['X-Team'] === 't'
+  )
+  check('鉴权：非法 JSON 不抛异常', parseAuthHeaders('{ bad').headers !== undefined)
+  check('鉴权：非法 JSON 给出警告', Boolean(parseAuthHeaders('{ bad').warning))
+  check('鉴权：JSON 数组被拒绝', Boolean(parseAuthHeaders('[1,2]').warning))
+  check(
+    '鉴权：过滤不该由前端设置的 Host 头',
+    parseAuthHeaders('{"Host":"evil","X-Ok":"1"}').headers['Host'] === undefined
+  )
+  check(
+    '鉴权：过滤后仍保留合法 Header',
+    parseAuthHeaders('{"Host":"evil","X-Ok":"1"}').headers['X-Ok'] === '1'
+  )
+  check(
+    '鉴权：buildRequestHeaders 合并顺序正确',
+    buildRequestHeaders({ authHeaders: '{"X-A":"1"}' }, { 'Content-Type': 'application/json' }).headers[
+      'Content-Type'
+    ] === 'application/json'
+  )
+  check(
+    '鉴权：用户可覆盖 Content-Type',
+    buildRequestHeaders({ authHeaders: '{"Content-Type":"text/plain"}' }, { 'Content-Type': 'application/json' })
+      .headers['Content-Type'] === 'text/plain'
+  )
+
+  // ---------------------------------------------------------------- 公网判定
+  check('公网：本机 127.0.0.1 不算公网', looksPublic('http://127.0.0.1:8188') === false)
+  check('公网：localhost 不算公网', looksPublic('http://localhost:8188') === false)
+  check('公网：内网 192.168 不算公网', looksPublic('http://192.168.1.5:8188') === false)
+  check('公网：相对路径不算公网', looksPublic('/comfyui') === false)
+  check('公网：trycloudflare 算公网', looksPublic('https://x.trycloudflare.com') === true)
+  check('公网：空串不算公网', looksPublic('') === false)
 
   return results
 }

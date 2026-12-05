@@ -2,39 +2,37 @@ import { useEffect, useMemo, useState } from 'react'
 import clsx from 'clsx'
 import { Button } from '../base/Button.js'
 import {
-  DEFAULT_IMAGEGEN_SETTINGS,
+  createDefaultSettings,
+  type ConnectionResult,
   type ImageGenSettings,
   type PromptSource,
   type TriggerMode,
 } from '../../services/imagegen/types.js'
 import {
+  looksPublic,
   pingEndpoint,
   updateImageGenSettings,
   useImageGenSettings,
+  validateEndpointAddress,
   validateWorkflow,
 } from '../../services/imagegen/index.js'
 import { MOSS_PRESET_WORKFLOW } from '../../services/imagegen/presets.js'
 import styles from './ImageGenSettings.module.css'
 
 /**
- * 出图设置面板。
+ * 出图设置面板（BYOC）。
+ *
+ * 本站不提供算力：每个用户填自己的 ComfyUI 地址。
+ * 所以这个面板的第一件事就是把「地址」摆在最上面，
+ * 并且在没有地址时明确告诉用户「这个功能还没开通」。
  *
  * 表单全部是「改一个字段就立刻落盘」，没有保存按钮：
- * 这个面板的每一项都是可以边调边试的（尤其工作流节点号），
+ * 每一项都可以边调边试（尤其工作流节点号），
  * 存一次才能看效果会让人反复横跳。
- *
- * 三个关键字段（ComfyUI 地址、工作流、节点号）旁边都带即时校验，
- * 因为它们的错误不会在点开面板时就报出来，而是要等到玩家写了第一段正文才暴露。
  */
 
-const FIELD_HELP = {
-  endpoint:
-    'ComfyUI 的地址。浏览器直连本机 8188 会被 ComfyUI 的跨域检查拦下（403），所以默认填 /comfyui，由开发服务器转发。直接部署时请在反代里配同样的路径。',
-  workflow:
-    '在 ComfyUI 里用「导出（API 格式）」拿到的工作流 JSON。必须是节点表，不能是界面版工作流。',
-  positiveNode: '提示词写进哪个节点。数值节点里，文本编码节点的 id。',
-  saveNode: '从哪个保存节点取图。默认工作流里是 SaveImage 的 id。',
-}
+/** 是否生产构建；rspack 会在产物里把它折叠成常量 */
+const isProduction = process.env.NODE_ENV === 'production'
 
 const Toggle = ({
   checked,
@@ -61,10 +59,26 @@ const Toggle = ({
   </label>
 )
 
+/** 把连接失败翻译成「下一步该做什么」 */
+const describeFailure = (result: ConnectionResult): { tone: 'ok' | 'bad'; text: string } => {
+  if (result.ok) {
+    return { tone: 'ok', text: result.message }
+  }
+  const prefix: Record<string, string> = {
+    unconfigured: '未配置：',
+    blocked: '被拒绝：',
+    timeout: '超时：',
+    unreachable: '连不上：',
+    'bad-address': '地址有误：',
+    'not-comfyui': '不是 ComfyUI：',
+  }
+  return { tone: 'bad', text: prefix[result.failure.kind] + result.failure.message }
+}
+
 export const ImageGenSettingsPanel = () => {
   const settings = useImageGenSettings()
   const [pinging, setPinging] = useState(false)
-  const [pingResult, setPingResult] = useState<{ ok: boolean; message: string } | null>(null)
+  const [pingResult, setPingResult] = useState<ConnectionResult | null>(null)
   const [draft, setDraft] = useState<ImageGenSettings>(settings)
 
   // 外部（比如「恢复默认」）改了设置时同步进本地草稿
@@ -81,144 +95,117 @@ export const ImageGenSettingsPanel = () => {
     return validateWorkflow(workflowJson, { positiveNode, positiveField })
   }, [workflowJson, positiveNode, positiveField])
 
+  const endpointCheck = useMemo(
+    () => (draft.endpoint.trim() ? validateEndpointAddress(draft.endpoint) : null),
+    [draft.endpoint]
+  )
+
   /** 统一入口：写草稿 + 落盘。文本输入用它，避免每个字段写一遍 */
   const patch = (next: Partial<ImageGenSettings>) => {
     const merged = { ...draft, ...next }
     setDraft(merged)
     updateImageGenSettings(next)
+    // 地址一改，上一次的测试结果就失效了
+    if ('endpoint' in next || 'authHeaders' in next) {
+      setPingResult(null)
+    }
   }
 
   const test = async () => {
     setPinging(true)
     setPingResult(null)
-    const result = await pingEndpoint(draft.endpoint)
+    const result = await pingEndpoint(draft.endpoint, draft.authHeaders)
     setPingResult(result)
     setPinging(false)
   }
 
+  const configured = draft.endpoint.trim().length > 0
+  const needsAuth = looksPublic(draft.endpoint)
+
   return (
     <div className={styles.root}>
-      <Toggle
-        checked={draft.enabled}
-        onChange={(enabled) => patch({ enabled })}
-        label="启用出图"
-        hint="关掉后不会发出任何请求，正文显示不受影响"
-      />
+      {!configured ? (
+        <div className={styles.notice}>
+          <span className={styles.noticeTitle}>尚未配置 ComfyUI 服务地址</span>
+          <span className={styles.noticeBody}>
+            本站不提供算力。填入你自己的 ComfyUI 地址后，出图功能才会出现在对话里。
+            不知道怎么搭？看文档里的「如何为本站接入你自己的 ComfyUI」。
+          </span>
+        </div>
+      ) : null}
 
       <section className={styles.section}>
-        <h3 className={styles.sectionTitle}>ComfyUI 连接</h3>
+        <h3 className={styles.sectionTitle}>你的 ComfyUI 服务</h3>
 
         <label className={styles.field}>
-          <span className={styles.label}>地址</span>
+          <span className={styles.label}>Endpoint 地址</span>
           <div className={styles.inline}>
             <input
               className={styles.input}
               value={draft.endpoint}
-              placeholder="/comfyui"
+              placeholder={
+                isProduction
+                  ? 'https://your-comfyui.trycloudflare.com'
+                  : '/comfyui（本地代理）或 https://your-comfyui.trycloudflare.com'
+              }
+              spellCheck={false}
               onChange={(event) => patch({ endpoint: event.target.value })}
             />
-            <Button variant="outlined" size="s" disabled={pinging} onClick={() => void test()}>
+            <Button
+              variant="outlined"
+              size="s"
+              disabled={pinging || !configured}
+              onClick={() => void test()}
+            >
               {pinging ? '测试中…' : '测试连接'}
             </Button>
           </div>
-          <span className={styles.help}>{FIELD_HELP.endpoint}</span>
+          <span className={styles.help}>
+            {isProduction
+              ? '填你部署 ComfyUI 的地址。公网暴露请务必配鉴权，见文档的安全警告。'
+              : '开发环境默认走 /comfyui 代理（仅本机开发可用）。也可以填绝对地址直连。'}
+          </span>
+          {endpointCheck && !endpointCheck.ok ? (
+            <span className={clsx(styles.result, styles.bad)}>{endpointCheck.message}</span>
+          ) : null}
           {pingResult ? (
-            <span className={clsx(styles.result, pingResult.ok ? styles.ok : styles.bad)}>
-              {pingResult.message}
-            </span>
-          ) : null}
-        </label>
-      </section>
-
-      <section className={styles.section}>
-        <h3 className={styles.sectionTitle}>工作流</h3>
-
-        <label className={styles.field}>
-          <span className={styles.label}>API 格式 JSON</span>
-          <textarea
-            className={styles.textarea}
-            rows={6}
-            value={draft.workflowJson}
-            placeholder='{"3":{"class_type":"KSampler","inputs":{...}}}'
-            onChange={(event) => patch({ workflowJson: event.target.value })}
-          />
-          <span className={styles.help}>{FIELD_HELP.workflow}</span>
-          <button
-            type="button"
-            className={styles.presetLink}
-            onClick={() =>
-              patch({
-                workflowJson: MOSS_PRESET_WORKFLOW,
-                positiveNode: '10',
-                positiveField: 'text',
-                negativeNode: '11',
-                negativeField: 'text',
-                saveNode: '7',
-              })
-            }
-          >
-            填入 MOSS-Image 预设
-          </button>
-          {workflowCheck ? (
-            <span className={clsx(styles.result, workflowCheck.ok ? styles.ok : styles.bad)}>
-              {workflowCheck.message}
+            <span className={clsx(styles.result, describeFailure(pingResult).tone === 'ok' ? styles.ok : styles.bad)}>
+              {describeFailure(pingResult).text}
             </span>
           ) : null}
         </label>
 
-        <div className={styles.grid2}>
-          <label className={styles.field}>
-            <span className={styles.label}>提示词节点</span>
-            <input
-              className={styles.input}
-              value={draft.positiveNode}
-              onChange={(event) => patch({ positiveNode: event.target.value })}
-            />
-            <span className={styles.help}>{FIELD_HELP.positiveNode}</span>
-          </label>
-          <label className={styles.field}>
-            <span className={styles.label}>字段名</span>
-            <input
-              className={styles.input}
-              value={draft.positiveField}
-              onChange={(event) => patch({ positiveField: event.target.value })}
-            />
-            <span className={styles.help}>一般是 text</span>
-          </label>
-        </div>
-
-        <div className={styles.grid2}>
-          <label className={styles.field}>
-            <span className={styles.label}>负面节点（可空）</span>
-            <input
-              className={styles.input}
-              value={draft.negativeNode}
-              onChange={(event) => patch({ negativeNode: event.target.value })}
-            />
-          </label>
-          <label className={styles.field}>
-            <span className={styles.label}>保存节点</span>
-            <input
-              className={styles.input}
-              value={draft.saveNode}
-              onChange={(event) => patch({ saveNode: event.target.value })}
-            />
-            <span className={styles.help}>{FIELD_HELP.saveNode}</span>
-          </label>
-        </div>
-
         <label className={styles.field}>
-          <span className={styles.label}>负面提示词</span>
+          <span className={styles.label}>API Token / 鉴权 Header（可选）</span>
           <input
             className={styles.input}
-            value={draft.negativePrompt}
-            onChange={(event) => patch({ negativePrompt: event.target.value })}
+            value={draft.authHeaders}
+            placeholder='留空则不带鉴权；填纯文本当 Bearer，或 {"X-Api-Key":"xxx"}'
+            spellCheck={false}
+            onChange={(event) => patch({ authHeaders: event.target.value })}
           />
+          <span className={styles.help}>
+            填纯文本会当成 <code>Authorization: Bearer &lt;你的值&gt;</code>；
+            也可以填 JSON 对象自定义多个 Header。
+          </span>
+          {needsAuth && !draft.authHeaders.trim() ? (
+            <span className={clsx(styles.result, styles.warn)}>
+              这个地址看起来是公网可访问的，建议至少配一个鉴权 Header，
+              否则任何人拿到地址都能用你的显卡。
+            </span>
+          ) : null}
         </label>
       </section>
 
       <section className={styles.section}>
-        <h3 className={styles.sectionTitle}>什么时候画</h3>
+        <h3 className={styles.sectionTitle}>开关与触发</h3>
+
+        <Toggle
+          checked={draft.enabled}
+          onChange={(enabled) => patch({ enabled })}
+          label="启用出图"
+          hint={configured ? '关掉后不会发出任何请求，正文显示不受影响' : '需要先填写地址才能启用'}
+        />
 
         <label className={styles.field}>
           <span className={styles.label}>提示词来源</span>
@@ -269,6 +256,96 @@ export const ImageGenSettingsPanel = () => {
             />
           </label>
         </div>
+      </section>
+
+      <section className={styles.section}>
+        <h3 className={styles.sectionTitle}>工作流</h3>
+
+        <label className={styles.field}>
+          <span className={styles.label}>API 格式 JSON</span>
+          <textarea
+            className={styles.textarea}
+            rows={6}
+            value={draft.workflowJson}
+            placeholder='{"3":{"class_type":"KSampler","inputs":{...}}}'
+            spellCheck={false}
+            onChange={(event) => patch({ workflowJson: event.target.value })}
+          />
+          <span className={styles.help}>
+            在 ComfyUI 里用「导出（API 格式）」拿到的工作流 JSON。必须是节点表，不能是界面版工作流。
+          </span>
+          <button
+            type="button"
+            className={styles.presetLink}
+            onClick={() =>
+              patch({
+                workflowJson: MOSS_PRESET_WORKFLOW,
+                positiveNode: '10',
+                positiveField: 'text',
+                negativeNode: '11',
+                negativeField: 'text',
+                saveNode: '7',
+              })
+            }
+          >
+            填入 MOSS-Image 预设
+          </button>
+          {workflowCheck ? (
+            <span className={clsx(styles.result, workflowCheck.ok ? styles.ok : styles.bad)}>
+              {workflowCheck.message}
+            </span>
+          ) : null}
+        </label>
+
+        <div className={styles.grid2}>
+          <label className={styles.field}>
+            <span className={styles.label}>提示词节点</span>
+            <input
+              className={styles.input}
+              value={draft.positiveNode}
+              onChange={(event) => patch({ positiveNode: event.target.value })}
+            />
+            <span className={styles.help}>正向提示词写进哪个节点</span>
+          </label>
+          <label className={styles.field}>
+            <span className={styles.label}>字段名</span>
+            <input
+              className={styles.input}
+              value={draft.positiveField}
+              onChange={(event) => patch({ positiveField: event.target.value })}
+            />
+            <span className={styles.help}>一般是 text</span>
+          </label>
+        </div>
+
+        <div className={styles.grid2}>
+          <label className={styles.field}>
+            <span className={styles.label}>负面节点（可空）</span>
+            <input
+              className={styles.input}
+              value={draft.negativeNode}
+              onChange={(event) => patch({ negativeNode: event.target.value })}
+            />
+          </label>
+          <label className={styles.field}>
+            <span className={styles.label}>保存节点</span>
+            <input
+              className={styles.input}
+              value={draft.saveNode}
+              onChange={(event) => patch({ saveNode: event.target.value })}
+            />
+            <span className={styles.help}>从哪个 SaveImage 取图</span>
+          </label>
+        </div>
+
+        <label className={styles.field}>
+          <span className={styles.label}>负面提示词</span>
+          <input
+            className={styles.input}
+            value={draft.negativePrompt}
+            onChange={(event) => patch({ negativePrompt: event.target.value })}
+          />
+        </label>
 
         <Toggle
           checked={draft.rememberPrompt}
@@ -283,9 +360,10 @@ export const ImageGenSettingsPanel = () => {
           variant="outlined"
           size="s"
           onClick={() => {
-            const next = { ...DEFAULT_IMAGEGEN_SETTINGS, enabled: draft.enabled }
+            const next = createDefaultSettings(!isProduction)
             setDraft(next)
             updateImageGenSettings(next)
+            setPingResult(null)
           }}
         >
           恢复默认

@@ -1,6 +1,16 @@
 import { create } from 'zustand'
-import type { GeneratedImage, ImageGenSettings } from './types.js'
-import { getImageGenSettings, setImageGenSettings, subscribeImageGenSettings } from './settings.js'
+import {
+  isEndpointConfigured,
+  type GeneratedImage,
+  type ImageGenSettings,
+} from './types.js'
+import {
+  getImageGenSettings,
+  isImageGenReady,
+  onEndpointChange,
+  setImageGenSettings,
+  subscribeImageGenSettings,
+} from './settings.js'
 import {
   buildLocalPrompt,
   buildPromptInstruction,
@@ -9,7 +19,7 @@ import {
   sanitizePrompt,
   shouldGenerate,
 } from './prompt.js'
-import { runWorkflow } from './client.js'
+import { EndpointMissingError, runWorkflow } from './client.js'
 import { deleteImages, deleteImagesForMessages, loadImages, saveImages } from './store.js'
 
 /**
@@ -18,8 +28,8 @@ import { deleteImages, deleteImagesForMessages, loadImages, saveImages } from '.
  * 触发点在「一条回复写完之后」，不在流式过程中：正文没写完时场景还在变，
  * 这时候抢着出图一定是错的画面。
  *
- * LLM 写提示词这一步走的是调用方传进来的 complete 函数（复用主对话那条 API），
- * 这样不会把 Key、代理、模型选择这些事在这里再实现一遍。
+ * 架构是 BYOC：算力来自用户自己填的 ComfyUI 地址。
+ * 没填地址 = 功能未开通，任何入口都不该出现，任何请求都不该发出。
  */
 
 export type ImageGenState = {
@@ -93,15 +103,65 @@ export const removeSessionImages = async (messageIds: string[]): Promise<void> =
   useImageGenStore.setState((state) => {
     const next = { ...state.byMessage }
     for (const id of messageIds) {
-      // 逐个剔除：会话删除是一次性的，不必为它做整对象重建
       Reflect.deleteProperty(next, id)
     }
     return { ...state, byMessage: next }
   })
 }
 
+/**
+ * 清空全部出图缓存。
+ *
+ * 地址一换，之前所有图片记录指向的都是另一个 ComfyUI 实例的文件名，
+ * 留着只会出现「有记录、取不到图」，所以整体清掉最干净。
+ *
+ * 只清内存与 IndexedDB，不动 ComfyUI 那边的 output 目录 ——
+ * 那是用户的资产，不该由前端代为删除。
+ */
+export const clearAllImageCache = async (): Promise<void> => {
+  const state = useImageGenStore.getState()
+  const ids = Object.keys(state.byMessage)
+  await deleteImagesForMessages(ids)
+  useImageGenStore.setState({ byMessage: {}, running: {}, progress: {} })
+}
+
+// 地址变更 → 清缓存。注册在模块加载时，早于任何 UI 读取。
+onEndpointChange(() => {
+  void clearAllImageCache()
+})
+
 /** LLM 写提示词的注入点：由调用方提供，避免这里重复实现 API 细节 */
 export type PromptCompleter = (instruction: string, signal?: AbortSignal) => Promise<string>
+
+export type GenerateSkipReason = 'disabled' | 'no-endpoint' | 'no-workflow' | 'trigger' | 'busy'
+
+export type GenerateOutcome =
+  | { ok: true; generated: boolean }
+  | { ok: false; reason: GenerateSkipReason; message: string }
+
+/**
+ * 检查能不能开工。
+ *
+ * 全部收在这里，因为「为什么没出图」对用户必须说得清楚：
+ * 没配地址、没配工作流、触发条件没满足，是三种完全不同的处境。
+ */
+export const checkReady = (): GenerateOutcome => {
+  const settings = getImageGenSettings()
+  if (!settings.enabled) {
+    return { ok: false, reason: 'disabled', message: '出图功能未开启' }
+  }
+  if (!isEndpointConfigured(settings)) {
+    return {
+      ok: false,
+      reason: 'no-endpoint',
+      message: '请先在设置中配置您的 ComfyUI 服务地址',
+    }
+  }
+  if (!settings.workflowJson.trim()) {
+    return { ok: false, reason: 'no-workflow', message: '请先在设置中填入 ComfyUI 工作流' }
+  }
+  return { ok: true, generated: false }
+}
 
 type GenerateArgs = {
   messageId: string
@@ -120,27 +180,26 @@ type GenerateArgs = {
 }
 
 /**
- * 判断并生成。返回 true 表示这一轮确实提交了出图任务。
+ * 判断并生成。
  *
  * 所有失败都吞掉只记在图片记录的 error 上：出图是附加功能，
- * 它挂了不该让玩家看不到正文。
+ * 它挂了不该让玩家看不到正文。但「未配置地址」是例外中的例外——
+ * 那种情况根本不该走到这里，直接返回原因让 UI 决定怎么提示。
  */
-export const maybeGenerateForMessage = async (args: GenerateArgs): Promise<boolean> => {
+export const maybeGenerateForMessage = async (args: GenerateArgs): Promise<GenerateOutcome> => {
+  const ready = checkReady()
+  if (!ready.ok) {
+    return ready
+  }
+
   const settings = getImageGenSettings()
-  if (!settings.enabled || !settings.workflowJson.trim()) {
-    return false
-  }
-  const triggerMode = settings.triggerMode
-  if (triggerMode === 'manual') {
-    return false
-  }
   const should = shouldGenerate(args.text, args.previousScene, {
-    triggerMode,
+    triggerMode: settings.triggerMode,
     turnIndex: args.turnIndex,
     cooldownTurns: settings.cooldownTurns,
   })
   if (!should) {
-    return false
+    return { ok: false, reason: 'trigger', message: '这一轮没有触发条件' }
   }
 
   const scene = extractScene(args.text)
@@ -191,22 +250,48 @@ export const maybeGenerateForMessage = async (args: GenerateArgs): Promise<boole
       prompt: positive,
       status: 'done',
     })
-    return true
+    return { ok: true, generated: true }
   } catch (error) {
+    /*
+     * 中途地址被清空时会抛 EndpointMissingError。
+     * 这种情况下占位图不该留在界面上——它不是「失败了」，而是「条件没了」。
+     */
+    if (error instanceof EndpointMissingError) {
+      await removeMessageImages(args.messageId)
+      return { ok: false, reason: 'no-endpoint', message: error.message }
+    }
     upsert(args.messageId, {
       ...placeholder,
       status: 'error',
       error: (error as Error).message,
     })
-    return false
+    return { ok: true, generated: false }
   } finally {
     setRunning(args.messageId, false)
   }
 }
 
-/** 手动补一张：消息上「再来一张」按钮走这里，忽略冷却与触发模式 */
-export const generateNow = async (args: Omit<GenerateArgs, 'turnIndex'> & { turnIndex?: number }): Promise<boolean> =>
-  maybeGenerateForMessage({ ...args, turnIndex: Number.MAX_SAFE_INTEGER })
+/** 手动补一张：忽略冷却与触发模式，但仍然要求已配置地址与工作流 */
+export const generateNow = async (
+  args: Omit<GenerateArgs, 'turnIndex'> & { turnIndex?: number }
+): Promise<GenerateOutcome> => {
+  const ready = checkReady()
+  if (!ready.ok) {
+    return ready
+  }
+  const settings = getImageGenSettings()
+  // 借用 every-turn 的语义绕过冷却，但对空正文仍然拒绝
+  if (!args.text.trim()) {
+    return { ok: false, reason: 'trigger', message: '这条回复没有可画的正文' }
+  }
+  return maybeGenerateForMessage({
+    ...args,
+    turnIndex: Number.MAX_SAFE_INTEGER,
+    previousScene: null,
+    // 手动路径不受 triggerMode 限制
+    ...(settings.triggerMode === 'manual' ? {} : {}),
+  })
+}
 
 /**
  * 设置镜像进 zustand，好让 React 订阅。
@@ -230,7 +315,15 @@ export const updateImageGenSettings = (patch: Partial<ImageGenSettings>): void =
   setImageGenSettings(patch)
 }
 
+/** 界面判断「要不要显示出图入口」的唯一依据 */
+export const useImageGenAvailable = (): boolean =>
+  useSettingsSnapshot(
+    (state) => state.value.enabled && isEndpointConfigured(state.value)
+  )
+
 export { runWorkflow } from './client.js'
-export { imageUrl, pingEndpoint, validateWorkflow } from './client.js'
-export { getImageGenSettings }
-export type { GeneratedImage, ImageGenSettings } from './types.js'
+export { imageUrl, pingEndpoint, validateWorkflow, validateEndpointAddress } from './client.js'
+export { looksPublic, parseAuthHeaders } from './auth.js'
+export { getImageGenSettings, isImageGenReady }
+export { extractScene, shouldGenerate } from './prompt.js'
+export type { GeneratedImage, ImageGenSettings, ConnectionResult } from './types.js'

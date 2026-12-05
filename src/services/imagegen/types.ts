@@ -4,10 +4,12 @@
  * 整条链路的形状：
  *   小说/跑游正文 ──(LLM 或启发式)──> 提示词 ──(ComfyUI 工作流)──> 图片
  *
- * 三个环节都可以单独关掉，关掉后下游不会执行，也不会产生任何请求。
+ * 架构是 BYOC（Bring Your Own Compute）：本站不提供算力，
+ * 每个终端用户（包括站长自己）都要在设置里填一个自己的 ComfyUI 地址。
+ * 因此 endpoint 是**必需项**，留空就等于没开通这个功能。
  */
 
-/** ComfyUI 连接的存储键；与 settings.ts 的 KEYS 平级，但独立文件维护，避免改动存量配置结构 */
+/** 出图设置的存储键；与 settings.ts 的 KEYS 平级，但独立文件维护，避免改动存量配置结构 */
 export const IMAGEGEN_STORAGE_KEY = 'chat-demo:imagegen'
 
 /** 提示词来源：交给 LLM 按场景润色，还是本地按规则拼 */
@@ -16,10 +18,34 @@ export type PromptSource = 'llm' | 'local'
 /** 触发时机：每轮都尝试，还是只在检测到场景/角色变化时 */
 export type TriggerMode = 'every-turn' | 'on-change' | 'manual'
 
+/**
+ * 开发环境的默认地址：走 rspack devServer 的 /comfyui 代理。
+ *
+ * 这个代理只在 `NODE_ENV !== 'production'` 时挂载（见 rspack.config.ts），
+ * 生产构建里没有这条路径，所以生产环境默认值必须是空串，
+ * 让用户自己填 —— 填一个不存在的 /comfyui 只会得到一堆 404。
+ */
+export const DEV_DEFAULT_ENDPOINT = '/comfyui'
+
 export type ImageGenSettings = {
   enabled: boolean
-  /** ComfyUI 地址，含协议与端口，不带尾斜杠 */
+  /**
+   * ComfyUI 地址，含协议与端口，不带尾斜杠。
+   *
+   * 空串表示「未配置」，此时整个出图功能不可用：不建占位图、
+   * 不发请求、界面上的按钮也不出现。
+   */
   endpoint: string
+  /**
+   * 附加到每个请求上的鉴权 Header。
+   *
+   * 两种写法：
+   * - 纯文本：当成 Bearer token，等价于 `Authorization: Bearer <值>`
+   * - JSON 对象：`{"X-Api-Key":"xxx"}`，原样展开成 header
+   *
+   * 公网穿透暴露 ComfyUI 时靠它挡住白嫖；本机使用留空即可。
+   */
+  authHeaders: string
   /** 用户自建的 txt2img 工作流（API 格式 JSON）。留空则用内置的 MOSS 模板 */
   workflowJson: string
   /** 正向提示词在节点图里的位置：节点 id + inputs 字段名 */
@@ -42,10 +68,11 @@ export type ImageGenSettings = {
   rememberPrompt: boolean
 }
 
-export const DEFAULT_IMAGEGEN_SETTINGS: ImageGenSettings = {
+/** 按运行环境给出默认值：开发环境走代理，生产环境留空等用户填 */
+export const createDefaultSettings = (isDev: boolean): ImageGenSettings => ({
   enabled: false,
-  /** 默认走开发服务器的 /comfyui 代理，见 rspack.config.ts 里的说明 */
-  endpoint: '/comfyui',
+  endpoint: isDev ? DEV_DEFAULT_ENDPOINT : '',
+  authHeaders: '',
   workflowJson: '',
   positiveNode: '10',
   positiveField: 'text',
@@ -58,7 +85,17 @@ export const DEFAULT_IMAGEGEN_SETTINGS: ImageGenSettings = {
   cooldownTurns: 2,
   negativePrompt: 'blurry, low quality, watermark, text, deformed',
   rememberPrompt: true,
-}
+})
+
+/**
+ * 是否已经具备出图的必要条件。
+ *
+ * 「填了地址」和「打开了开关」是两件事：地址是前提，
+ * 没有地址时开关开不开都没意义，界面也不该显示任何出图入口。
+ */
+export const isEndpointConfigured = (
+  settings: Pick<ImageGenSettings, 'endpoint'>
+): boolean => settings.endpoint.trim().length > 0
 
 /** 从正文里解析出的一张图。 */
 export type GeneratedImage = {
@@ -84,3 +121,16 @@ export type PromptSlots = {
   negativeNode: string
   negativeField: string
 }
+
+/** 连接测试的细分结果，用来给用户可操作的提示而不是一句「失败」 */
+export type ConnectionFailure =
+  | { kind: 'unconfigured'; message: string }
+  | { kind: 'blocked'; message: string; status: number }
+  | { kind: 'timeout'; message: string }
+  | { kind: 'unreachable'; message: string }
+  | { kind: 'bad-address'; message: string }
+  | { kind: 'not-comfyui'; message: string }
+
+export type ConnectionResult =
+  | { ok: true; message: string; version: string }
+  | { ok: false; failure: ConnectionFailure }
