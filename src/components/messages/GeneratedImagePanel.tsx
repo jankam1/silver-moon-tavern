@@ -134,7 +134,7 @@ export const GeneratedImagePanel = memo(function GeneratedImagePanel({
       await generateNow({
         messageId,
         text,
-        previousScene: null,
+        previous: null,
         knownNames,
         style,
       })
@@ -194,7 +194,7 @@ export const GeneratedImagePanel = memo(function GeneratedImagePanel({
                     generateNow({
                       messageId,
                       text,
-                      previousScene: null,
+                      previous: null,
                       knownNames,
                       style,
                     })

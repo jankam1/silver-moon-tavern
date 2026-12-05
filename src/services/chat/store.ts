@@ -1782,12 +1782,16 @@ const waitForRetry = (attempt: number, signal: AbortSignal) =>
  */
 
 /**
- * 每条回复当时用的是哪个「镜头」（场景句）。
+ * 每个会话上一次出图的记录：场景句 + 当时的轮次。
  *
- * 只活在内存里：它是判断「这一轮换没换场景」的临时依据，
- * 关掉页面就失效，重新打开后第一条回复会先出一张图——这可以接受。
+ * 只活在内存里：它是判断「换没换画面」与「离冷却过了几轮」的临时依据，
+ * 关掉页面就失效。重新打开后的第一条回复会先出一张图——这可以接受，
+ * 而且比反过来（因为冷却记不住而永远不出图）好得多。
+ *
+ * 键从「消息 id」改成「会话 id」：冷却与画面比较都是会话级概念，
+ * 按消息存会导致每次都是全新记录，等于冷却永不生效。
  */
-const sceneCache = new Map<string, string>()
+const shotCache = new Map<string, { scene: string | null; turnIndex: number | null }>()
 
 /** 当前会话已经完成了几轮，用于出图的冷却 */
 const countAssistantTurns = (session: Session | undefined): number =>
@@ -2512,15 +2516,13 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         void maybeGenerateForMessage({
           messageId: reply.id,
           text,
-          previousScene: sceneCache.get(reply.id) ?? null,
+          previous: shotCache.get(sessionId) ?? null,
           turnIndex: countAssistantTurns(session),
           knownNames: collectCharacterNames(session),
           cast: collectCastAppearances(session),
           complete: createPromptCompleter(),
-          onScene: (scene) => {
-            if (scene) {
-              sceneCache.set(reply.id, scene)
-            }
+          onScene: (shot) => {
+            shotCache.set(sessionId, shot)
           },
         })
       }

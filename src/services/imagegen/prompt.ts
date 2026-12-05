@@ -19,10 +19,32 @@ const SCENE_CUES = [
   '密林', '山崖', '海面', '雨中', '雪地', '夜色', '清晨', '黄昏',
 ]
 
-/** 出场动作的词，用来判断「谁是画面主体」 */
+/**
+ * 出场动作的词，用来判断「谁是画面主体」。
+ *
+ * 这一组词有两个用途：抽 subject、判断有没有值得画的人物。
+ *
+ * 收录标准：**身体姿态或有指向的动作**。不收录纯心理活动（想、觉得），
+ * 那种句子画不出画面。
+ *
+ * 为什么会有「转过」「回过」这类：中文的动作很少以固定词组出现，
+ * 「她转过身」「他转过头」「她回过头」都是同一个动作。
+ * 只收「转身」会漏掉一半——曾经就因为漏了「转过」，
+ * 一整句「她转过身，指尖擦过他的手腕」被判成没有人物。
+ */
 const ACTION_CUES = [
-  '看向', '望着', '站', '坐', '躺', '跪', '转身', '拔', '举', '握',
-  '伸手', '走近', '推门', '打开', '披', '穿', '抬头', '低头',
+  // 姿态
+  '站', '坐', '躺', '跪', '蹲', '趴', '靠', '倚',
+  // 转向与移动
+  '转身', '转过', '回过', '侧过', '走近', '走近', '走向', '踱', '迈', '踏', '跨',
+  // 手部
+  '伸手', '抬手', '伸手', '抬手', '拔', '举', '握', '攥', '抓', '扯', '拉', '拽', '按', '触', '擦',
+  // 头部
+  '抬头', '低头', '垂眼', '抬眼', '回头',
+  // 服饰与门
+  '披', '穿', '推门', '开门', '打开',
+  // 视线
+  '看向', '望着', '凝视', '盯着',
 ]
 
 /** 地点名词，粗略用来提炼场景 */
@@ -67,33 +89,114 @@ const hits = (sentence: string, cues: string[]): boolean => cues.some((cue) => s
 export const hasSceneCue = (text: string): boolean =>
   sentences(text).some((sentence) => hits(sentence, SCENE_CUES) || hits(sentence, PLACES))
 
+/**
+ * 这一段里有没有「值得画的人物」。
+ *
+ * 和 hasSceneCue 并列，但认的是另一类证据：
+ *
+ * - 故事卡里的人名出现在正文里（最可靠：玩家自己起的名字）
+ * - 或者「他/她/它」+ 动作词（第一个人称代词在中文里指向够明确）
+ *
+ * 为什么要单独加这一条：场景线索只认地点与镜头词，
+ * 「她转过身，指尖擦过他的手腕」这种句子有明确主体和动作，
+ * 却一个地点词都没有——按场景判定永远不会出图，
+ * 可它恰恰是玩家最想看画面的一类描写。
+ *
+ * 反过来也要克制：只有动作词、没有主体（「推开门」）不算，
+ * 那更像是环境描写，交给 hasSceneCue 管。
+ */
+export const hasCharacterCue = (text: string, knownNames: string[] = []): boolean => {
+  const list = sentences(text)
+  // 先看具名人物：故事卡里的名字出现在正文里，就是最硬的证据
+  for (const name of knownNames) {
+    const trimmed = name.trim()
+    if (trimmed && list.some((sentence) => sentence.includes(trimmed))) {
+      return true
+    }
+  }
+  // 再看代词 + 动作：必须同时出现，单有动作不算
+  return list.some((sentence) => {
+    const hasPronoun = /[他她它]|你/.test(sentence)
+    return hasPronoun && hits(sentence, ACTION_CUES)
+  })
+}
+
+/** 上一张图的记录：场景句 + 当时是第几轮 */
+export type PreviousShot = {
+  scene: string | null
+  /** 出图时的轮次；null 表示这个会话还没出过图 */
+  turnIndex: number | null
+}
+
 export const shouldGenerate = (
   text: string,
-  previousScene: string | null,
-  { triggerMode, turnIndex, cooldownTurns }: { triggerMode: ImageGenSettings['triggerMode']; turnIndex: number; cooldownTurns: number }
+  previous: PreviousShot | null,
+  {
+    triggerMode,
+    turnIndex,
+    cooldownTurns,
+    knownNames = [],
+  }: {
+    triggerMode: ImageGenSettings['triggerMode']
+    turnIndex: number
+    cooldownTurns: number
+    /** 故事卡里的人名，用于人物触发 */
+    knownNames?: string[]
+  }
 ): boolean => {
   if (triggerMode === 'manual') {
     return false
   }
-  if (turnIndex < cooldownTurns) {
+
+  /*
+   * 冷却：距「上一次出图」的轮数，不是「距会话开头的轮数」。
+   *
+   * 这里曾经写成 turnIndex < cooldownTurns，含义就变成了
+   * 「新会话的前 N 条回复一律不出图」——默认 N=2，
+   * 而新会话第一条回复的 turnIndex 恰好是 1，于是永远被挡。
+   *
+   * 玩家精心写的第一段场景什么都没得到，看上去就像功能坏了。
+   * 正确的语义是：只在上一次出图之后才需要等，从没出过图就直接放行。
+   */
+  if (previous?.turnIndex != null && turnIndex - previous.turnIndex < cooldownTurns) {
     return false
   }
+
   if (triggerMode === 'every-turn') {
     return text.trim().length > 0
   }
-  // on-change：必须真的有场景线索，否则这一段只是对话或动作，不出图
-  if (!hasSceneCue(text)) {
+
+  /*
+   * on-change：同时认两类证据。
+   *
+   * 场景线索（地点、镜头词）或人物线索（具名角色、代词+动作），
+   * 命中任意一类就值得画一张。只认场景会漏掉大量纯人物描写的段落。
+   */
+  const sceneCue = hasSceneCue(text)
+  const characterCue = hasCharacterCue(text, knownNames)
+  if (!sceneCue && !characterCue) {
     return false
   }
+
   const scene = extractScene(text)
   if (!scene) {
     return false
   }
-  if (!previousScene) {
+
+  // 从没出过图：直接放行
+  if (!previous || previous.scene === null) {
     return true
   }
-  // 相似度足够高就当没换场景
-  return similarity(scene, previousScene) < 0.55
+
+  /*
+   * 换没换画面：人物触发时场景句可能没变（同一个人在同一间屋里换了动作），
+   * 那种情况也该出新图——所以只要这次是人物线索命中的，就跳过相似度比较。
+   */
+  if (characterCue && !sceneCue) {
+    return true
+  }
+
+  return similarity(scene, previous.scene) < 0.55
 }
 
 /** 第一句带场景线索的句子，作为这一轮的「镜头」 */

@@ -18,6 +18,7 @@ import {
   extractSubject,
   sanitizePrompt,
   shouldGenerate,
+  type PreviousShot,
 } from './prompt.js'
 import { showToast } from '../../components/base/toastState.js'
 import { EndpointMissingError, runWorkflow } from './client.js'
@@ -179,8 +180,15 @@ type GenerateArgs = {
   messageId: string
   /** 这一轮回复的完整正文 */
   text: string
-  /** 上一次出图用的场景，用于判断是否真的换了场景 */
-  previousScene: string | null
+  /**
+   * 上一次出图的记录：场景句 + 当时的轮次。
+   *
+   * 两件事都要，因为它们分别解决两个问题：
+   * - scene：判断画面变没变（避免同一画面反复出图）
+   * - turnIndex：判断冷却（距上次出图过了几轮）
+   * 只传 scene 无法做冷却，只传轮次无法比较画面。
+   */
+  previous: PreviousShot | null
   /** 这是当前会话的第几轮，用于冷却 */
   turnIndex: number
   /** 故事卡里已知的人名，帮主体识别 */
@@ -195,7 +203,8 @@ type GenerateArgs = {
   /** 画风预设，会拼进提示词 */
   style?: string
   complete?: PromptCompleter
-  onScene?: (scene: string | null) => void
+  /** 出图成功后回报这次的场景句与轮次，供调用方记下来判断下一轮 */
+  onScene?: (shot: PreviousShot) => void
 }
 
 /**
@@ -218,10 +227,11 @@ export const maybeGenerateForMessage = async (args: GenerateArgs): Promise<Gener
   }
 
   const settings = getImageGenSettings()
-  const should = shouldGenerate(args.text, args.previousScene, {
+  const should = shouldGenerate(args.text, args.previous, {
     triggerMode: settings.triggerMode,
     turnIndex: args.turnIndex,
     cooldownTurns: settings.cooldownTurns,
+    knownNames: args.knownNames ?? [],
   })
   if (!should) {
     return { ok: false, reason: 'trigger', message: '这一轮没有触发条件' }
@@ -247,7 +257,15 @@ const runGeneration = async (
   const settings = getImageGenSettings()
   const scene = extractScene(args.text)
   const subject = extractSubject(args.text, args.knownNames)
-  args.onScene?.(scene)
+
+  /*
+   * 只在真正提交出图后回报记录。
+   *
+   * 放在这里（提交前）而不是成功之后：如果等出图完成再记，
+   * 中途失败会导致「这一轮画过了」的信息丢失，下一轮又会重复画同一幕。
+   * 记在提交点更稳妥——玩家看到一张失败的图，比看到两张一模一样的图好。
+   */
+  args.onScene?.({ scene, turnIndex: args.turnIndex ?? null })
 
   /*
    * 立刻点亮 loading。
@@ -460,7 +478,12 @@ export const generateNow = async (
    *
    * 所以手动路径直接调 runGeneration，不经过触发判定。
    */
-  return runGeneration({ ...args, previousScene: null })
+  /*
+   * 手动路径传 previous: null = 视为「从没出过图」。
+   * 这样冷却不会拦住它，画面相似度也不做比较——
+   * 玩家点了「再画一张」就是要一张新的，跟他上一张像不像无关。
+   */
+  return runGeneration({ ...args, previous: null })
 }
 
 /**

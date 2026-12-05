@@ -10,6 +10,7 @@ import {
   buildPromptInstruction,
   extractScene,
   extractSubject,
+  hasCharacterCue,
   hasSceneCue,
   sanitizePrompt,
   shouldGenerate,
@@ -115,9 +116,18 @@ export const runImageGenVerify = async (): Promise<CheckResult[]> => {
     shouldGenerate('他走进房间。', null, { triggerMode: 'manual', turnIndex: 10, cooldownTurns: 0 }) === false
   )
 
+  /*
+   * 冷却只在「出过图之后」才生效，所以这条断言必须带历史记录。
+   * 旧写法传 null 期望 false，那是把「新会话第一条」误当成冷却了——
+   * 正是本次修掉的那个 bug。
+   */
   check(
-    '触发：冷却期内跳过',
-    shouldGenerate('他走进房间。', null, { triggerMode: 'on-change', turnIndex: 1, cooldownTurns: 3 }) === false
+    '触发：出过图之后 1 轮内跳过',
+    shouldGenerate('他走进房间。', { scene: '他走进房间', turnIndex: 1 }, {
+      triggerMode: 'on-change',
+      turnIndex: 2,
+      cooldownTurns: 3,
+    }) === false
   )
 
   check(
@@ -138,7 +148,7 @@ export const runImageGenVerify = async (): Promise<CheckResult[]> => {
   })
   check('触发：首次场景出图', firstTime === true)
 
-  const again = shouldGenerate(sceneText, extractScene(sceneText), {
+  const again = shouldGenerate(sceneText, { scene: extractScene(sceneText), turnIndex: 9 }, {
     triggerMode: 'on-change',
     turnIndex: 10,
     cooldownTurns: 0,
@@ -147,7 +157,7 @@ export const runImageGenVerify = async (): Promise<CheckResult[]> => {
 
   const moved = shouldGenerate(
     '他推开酒馆的木门，屋里挤满了人。',
-    extractScene(sceneText),
+    { scene: extractScene(sceneText), turnIndex: 9 },
     { triggerMode: 'on-change', turnIndex: 12, cooldownTurns: 0 }
   )
   check('触发：换场景再次出图', moved === true)
@@ -748,9 +758,9 @@ export const runImageGenVerify = async (): Promise<CheckResult[]> => {
     check('手动：shouldGenerate 在 manual 下仍返回 false（判定层不变）', manualCheck === false)
 
     // 冷却也不会阻止手动路径：runGeneration 不调 shouldGenerate
-    const cooled = shouldGenerate('他走进房间。', null, {
+    const cooled = shouldGenerate('他走进房间。', { scene: '他走进房间', turnIndex: 1 }, {
       triggerMode: 'on-change',
-      turnIndex: 1,
+      turnIndex: 3,
       cooldownTurns: 10,
     })
     check('手动：冷却判定在自动路径下仍然生效', cooled === false)
@@ -808,6 +818,73 @@ export const runImageGenVerify = async (): Promise<CheckResult[]> => {
       { filename: 'c.png', subfolder: '', type: 'output' }
     )
     check('地址：尾斜杠被去掉', url.startsWith('https://x.example.com/view?'), url)
+  }
+
+  // ---------------------------------------------------------------- 冷却语义（回归）
+  {
+    /*
+     * 回归：新会话第一条回复必须能出图。
+     *
+     * 旧实现是 turnIndex < cooldownTurns，默认 cooldownTurns=2，
+     * 而第一条回复的 turnIndex 恰好是 1 —— 于是新会话前两条永远不出图。
+     * 玩家写的第一段场景什么都没得到，看起来就是功能坏了。
+     *
+     * 正确语义：冷却算的是「距上一次出图过了几轮」，从没出过图就放行。
+     */
+    const text = '他走进房间，炉火在墙上晃。'
+    const firstShot = shouldGenerate(text, null, {
+      triggerMode: 'on-change',
+      turnIndex: 1,
+      cooldownTurns: 2,
+    })
+    check('冷却：新会话第一条能出图', firstShot === true, String(firstShot))
+
+    const secondTurn = shouldGenerate(text, null, {
+      triggerMode: 'on-change',
+      turnIndex: 2,
+      cooldownTurns: 2,
+    })
+    check('冷却：没有历史时第几条都放行', secondTurn === true, String(secondTurn))
+
+    // 有历史之后才进入冷却
+    const prev = { scene: '他走进房间，炉火在墙上晃', turnIndex: 1 }
+    const cooled = shouldGenerate('她站在窗边，外面下着雪。', prev, {
+      triggerMode: 'on-change',
+      turnIndex: 2,
+      cooldownTurns: 2,
+    })
+    check('冷却：距上次出图 1 轮，仍在冷却', cooled === false, String(cooled))
+
+    const released = shouldGenerate('她站在窗边，外面下着雪。', prev, {
+      triggerMode: 'on-change',
+      turnIndex: 3,
+      cooldownTurns: 2,
+    })
+    check('冷却：距上次出图 2 轮，放行', released === true, String(released))
+  }
+
+  // ---------------------------------------------------------------- 人物触发
+  {
+    const pure = '她转过身，指尖擦过他的手腕，停了一瞬。'
+    check('人物：纯人物段落无场景线索', hasSceneCue(pure) === false, '应为 false 才说明是独立触发')
+    check('人物：纯人物段落有人物线索', hasCharacterCue(pure, []) === true)
+
+    const triggered = shouldGenerate(pure, null, {
+      triggerMode: 'on-change',
+      turnIndex: 5,
+      cooldownTurns: 0,
+    })
+    check('人物：纯人物段落能出图', triggered === true, String(triggered))
+
+    // 只有动作、没有主体 → 不算人物线索（那是环境描写）
+    check('人物：无主体的动作不算', hasCharacterCue('推开门。', []) === false)
+
+    // 故事卡里的名字是最硬证据
+    check('人物：故事卡人名命中', hasCharacterCue('银月把手按在剑柄上。', ['银月']) === true)
+    check('人物：未提及的卡名不命中', hasCharacterCue('风停了。', ['银月']) === false)
+
+    // 对人名做 trim，避免卡里带空格时漏判
+    check('人物：人名带空格也能命中', hasCharacterCue('银月走过来。', ['  银月  ']) === true)
   }
 
   return results
