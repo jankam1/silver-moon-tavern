@@ -1,0 +1,203 @@
+import { memo, useEffect, useState } from 'react'
+import clsx from 'clsx'
+import {
+  hydrateImages,
+  generateNow,
+  imageUrl,
+  removeMessageImages,
+  useImageGenSettings,
+  useImageGenStore,
+} from '../../services/imagegen/index.js'
+import styles from './GeneratedImagePanel.module.css'
+
+/**
+ * 一条回复下方的出图区。
+ *
+ * 三种状态：
+ * - 有图：缩略图铺开，点开看大图，可下载、可删除
+ * - 正在生成：骨架，带当前阶段的文案（提交 / 等待 N 秒）
+ * - 失败：一行错误 + 重试按钮，不占空间
+ *
+ * 只在「最后一条回复」上给「再来一张」，历史消息里不放动作按钮，
+ * 否则翻历史时会满屏按钮。
+ */
+
+type Props = {
+  messageId: string
+  /** 这条回复的正文，手动补图时要用 */
+  text: string
+  isLast: boolean
+  /** 故事卡里的人名，帮主体识别 */
+  knownNames?: string[]
+  /** 画风预设 */
+  style?: string
+}
+
+const formatTime = (value: number): string => {
+  const date = new Date(value)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+export const GeneratedImagePanel = memo(function GeneratedImagePanel({
+  messageId,
+  text,
+  isLast,
+  knownNames,
+  style,
+}: Props) {
+  const settings = useImageGenSettings()
+  const images = useImageGenStore((state) => state.byMessage[messageId])
+  const running = useImageGenStore((state) => state.running[messageId] === true)
+  const progress = useImageGenStore((state) => state.progress[messageId] ?? '')
+  const [openId, setOpenId] = useState<string | null>(null)
+
+  // 首次出现时把历史图片读进来（IndexedDB 是异步的）
+  useEffect(() => {
+    if (!images) {
+      void hydrateImages(messageId)
+    }
+  }, [messageId, images])
+
+  // 灯箱打开时按 Esc 关闭
+  useEffect(() => {
+    if (!openId) {
+      return
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpenId(null)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [openId])
+
+  if (!settings.enabled) {
+    return null
+  }
+  const list = images ?? []
+  const failures = list.filter((item) => item.status === 'error')
+
+  if (!running && list.length === 0 && !isLast) {
+    return null
+  }
+  if (!running && list.filter((item) => item.status === 'done').length === 0 && !isLast) {
+    return null
+  }
+
+  const done = list.filter((item) => item.status === 'done')
+  const active = openId ? done.find((item) => item.id === openId) : null
+
+  return (
+    <div className={styles.root}>
+      {running ? (
+        <div className={styles.skeleton} role="status">
+          <div className={styles.shimmer} />
+          <span className={styles.progressText}>{progress || '正在出图'}</span>
+        </div>
+      ) : null}
+
+      {done.length > 0 ? (
+        <div className={styles.grid}>
+          {done.map((item) => (
+            <figure key={item.id} className={styles.figure}>
+              <img
+                className={styles.thumb}
+                src={imageUrl(settings, item)}
+                alt={item.prompt || '生成图'}
+                loading="lazy"
+                onClick={() => setOpenId(item.id)}
+              />
+              <figcaption className={styles.caption}>
+                <span className={styles.time}>{formatTime(item.createdAt)}</span>
+                {settings.rememberPrompt ? (
+                  <button
+                    type="button"
+                    className={styles.promptToggle}
+                    title="查看提示词"
+                    onClick={() => setOpenId(item.id)}
+                  >
+                    提示词
+                  </button>
+                ) : null}
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+      ) : null}
+
+      {failures.length > 0 ? (
+        <div className={styles.error}>
+          {failures.map((item) => (
+            <div key={item.id} className={styles.errorRow}>
+              <span className={styles.errorText}>出图失败：{item.error}</span>
+              <button
+                type="button"
+                className={styles.retry}
+                onClick={() => {
+                  void removeMessageImages(messageId).then(() =>
+                    generateNow({
+                      messageId,
+                      text,
+                      previousScene: null,
+                      knownNames,
+                      style,
+                    })
+                  )
+                }}
+              >
+                重试
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {isLast && !running ? (
+        <button
+          type="button"
+          className={styles.addButton}
+          onClick={() =>
+            void generateNow({
+              messageId,
+              text,
+              previousScene: null,
+              knownNames,
+              style,
+            })
+          }
+        >
+          再画一张
+        </button>
+      ) : null}
+
+      {active ? (
+        <div className={styles.lightbox} role="dialog" onClick={() => setOpenId(null)}>
+          <div className={styles.lightboxBody} onClick={(event) => event.stopPropagation()}>
+            <img className={styles.lightboxImage} src={imageUrl(settings, active)} alt={active.prompt} />
+            <div className={styles.lightboxMeta}>
+              <p className={styles.lightboxPrompt}>{active.prompt}</p>
+              <div className={styles.lightboxActions}>
+                <a
+                  className={clsx(styles.lightboxLink)}
+                  href={imageUrl(settings, active)}
+                  download={active.filename}
+                >
+                  下载原图
+                </a>
+                <button
+                  type="button"
+                  className={styles.lightboxLink}
+                  onClick={() => setOpenId(null)}
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+})

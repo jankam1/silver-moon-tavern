@@ -165,6 +165,12 @@ const SUITES = [
   { name: 'memory', module: 'memory-verify', fn: 'runMemoryVerify', desc: '记忆压缩' },
   { name: 'card-transfer', module: 'card-transfer-verify', fn: 'runCardTransferVerify', desc: '导入导出' },
   { name: 'adapter-check', module: 'adapter-check-verify', fn: 'runAdapterCheckVerify', desc: '判定适配' },
+  {
+    name: 'imagegen',
+    module: 'imagegen-verify',
+    fn: 'runImageGenVerify',
+    desc: '出图提示词与工作流改写',
+  },
 ]
 
 const filter = process.argv[2]

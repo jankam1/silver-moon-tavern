@@ -1,0 +1,25 @@
+declare const styles: {
+  readonly "root": string;
+  readonly "skeleton": string;
+  readonly "shimmer": string;
+  readonly "progressText": string;
+  readonly "grid": string;
+  readonly "figure": string;
+  readonly "thumb": string;
+  readonly "caption": string;
+  readonly "time": string;
+  readonly "promptToggle": string;
+  readonly "error": string;
+  readonly "errorRow": string;
+  readonly "errorText": string;
+  readonly "retry": string;
+  readonly "addButton": string;
+  readonly "lightbox": string;
+  readonly "lightboxBody": string;
+  readonly "lightboxImage": string;
+  readonly "lightboxMeta": string;
+  readonly "lightboxPrompt": string;
+  readonly "lightboxActions": string;
+  readonly "lightboxLink": string;
+};
+export = styles;

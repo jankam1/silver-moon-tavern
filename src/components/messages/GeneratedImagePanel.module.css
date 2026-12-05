@@ -1,0 +1,208 @@
+/* 出图区：贴在回复正文下方 */
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* 生成中的骨架 */
+.skeleton {
+  position: relative;
+  height: 160px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface-2, rgba(127, 127, 127, 0.08));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.shimmer {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    rgba(127, 127, 127, 0.14) 50%,
+    transparent 80%
+  );
+  background-size: 220% 100%;
+  animation: shimmer 1.6s linear infinite;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 140% 0;
+  }
+  to {
+    background-position: -40% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shimmer {
+    animation: none;
+  }
+}
+
+.progressText {
+  position: relative;
+  font-size: 12px;
+  color: var(--text-3, rgba(127, 127, 127, 0.9));
+}
+
+/* 图片栅格 */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.figure {
+  margin: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface-2, rgba(127, 127, 127, 0.08));
+}
+
+.thumb {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  cursor: zoom-in;
+}
+
+.caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--text-3, rgba(127, 127, 127, 0.9));
+}
+
+.time {
+  font-variant-numeric: tabular-nums;
+}
+
+.promptToggle {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* 失败行 */
+.error {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.errorRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--danger, #d55);
+}
+
+.errorText {
+  flex: 1;
+  word-break: break-word;
+}
+
+.retry {
+  border: 1px solid currentColor;
+  background: none;
+  border-radius: 6px;
+  padding: 1px 8px;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+/* 手动补图 */
+.addButton {
+  align-self: flex-start;
+  border: 1px dashed var(--border, rgba(127, 127, 127, 0.35));
+  background: none;
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--text-2, rgba(127, 127, 127, 0.95));
+  cursor: pointer;
+}
+
+.addButton:hover {
+  border-color: var(--accent, #4a7dff);
+  color: var(--accent, #4a7dff);
+}
+
+/* 灯箱 */
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.82);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.lightboxBody {
+  max-width: min(92vw, 900px);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: auto;
+}
+
+.lightboxImage {
+  max-width: 100%;
+  max-height: 72vh;
+  object-fit: contain;
+  border-radius: 10px;
+}
+
+.lightboxMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lightboxPrompt {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: rgba(255, 255, 255, 0.82);
+  word-break: break-word;
+}
+
+.lightboxActions {
+  display: flex;
+  gap: 12px;
+}
+
+.lightboxLink {
+  font-size: 12px;
+  color: #9db4ff;
+  text-decoration: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.lightboxLink:hover {
+  text-decoration: underline;
+}

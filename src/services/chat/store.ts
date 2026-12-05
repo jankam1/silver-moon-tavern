@@ -99,6 +99,11 @@ import {
   type SessionSummary,
   type UserMessage,
 } from './types.js'
+import {
+  maybeGenerateForMessage,
+  type PromptCompleter,
+} from '../imagegen/index.js'
+import { getImageGenSettings } from '../imagegen/settings.js'
 
 /**
  * 兜底模型。
@@ -1774,6 +1779,91 @@ const waitForRetry = (attempt: number, signal: AbortSignal) =>
  * 补传失败时回复记为 upload 错误，可重试。
  * 服务端判定 file_id 失效时重新补传后重发，退避重试且次数有上限，超过则按原始报错收尾。
  */
+
+/**
+ * 每条回复当时用的是哪个「镜头」（场景句）。
+ *
+ * 只活在内存里：它是判断「这一轮换没换场景」的临时依据，
+ * 关掉页面就失效，重新打开后第一条回复会先出一张图——这可以接受。
+ */
+const sceneCache = new Map<string, string>()
+
+/** 当前会话已经完成了几轮，用于出图的冷却 */
+const countAssistantTurns = (session: Session | undefined): number =>
+  session?.messages.filter((message) => message.role === 'assistant').length ?? 0
+
+/**
+ * 故事卡里出现过的人名，帮本地提示词认出「画面主体是谁」。
+ * 玩家角色也算：很多场景里画的就是玩家自己。
+ *
+ * 卡片本体不在会话上（Session.story 只存 cardId），要走 story 缓存同步取。
+ * 缓存没命中就返回 undefined——出图是附加功能，不值得为它多等一次读库。
+ */
+const collectCharacterNames = (session: Session | undefined): string[] | undefined => {
+  const card = getCachedStoryCard(session?.story?.cardId)
+  if (!card) {
+    return undefined
+  }
+  const names = [card.cast.player, ...card.cast.npcs]
+    .map((character) => character.name.trim())
+    .filter(Boolean)
+  return names.length > 0 ? names : undefined
+}
+
+/**
+ * 从一条回复里取出最终正文（只拼 text 块，思考与工具块不算）。
+ * 出图提示词是从这段文字里读的，所以必须用「玩家看到的那份」。
+ */
+const replyPlainText = (reply: AssistantMessage): string =>
+  reply.blocks
+    .map((block) => (block.type === 'text' ? block.text : ''))
+    .join('\n')
+    .trim()
+
+/**
+ * 用主对话的那套服务商配置写提示词。
+ *
+ * 单独发一个短请求（system 为空、单条 user、关闭思考、不声明 tools）：
+ * - 不开思考：写提示词不需要推理，开着会慢一倍还多花钱；
+ * - 不带 tools：避免服务端把这条请求当成联网搜索的候选。
+ */
+const createPromptCompleter = (): PromptCompleter | undefined => {
+  const settings = useSettings.getState()
+  const provider = settings.providers.find((item) => item.id === settings.activeProviderId)
+  if (!provider || !provider.apiKey) {
+    return undefined
+  }
+  const client = createClient(provider)
+  return async (instruction, signal) => {
+    const controller = new AbortController()
+    const onAbort = () => controller.abort()
+    signal?.addEventListener('abort', onAbort, { once: true })
+    try {
+      let text = ''
+      for await (const chunk of client.chat(
+        {
+          system: '',
+          messages: [{ role: 'user', content: instruction }],
+          temperature: 0.7,
+          maxTokens: 200,
+          thinking: false,
+        },
+        controller.signal
+      )) {
+        if (chunk.type === 'text') {
+          text += chunk.text
+        }
+        if (chunk.type === 'error') {
+          throw new Error(chunk.message)
+        }
+      }
+      return text
+    } finally {
+      signal?.removeEventListener('abort', onAbort)
+    }
+  }
+}
+
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
   const controller = new AbortController()
   if (!getSession(sessionId)?.title) {
@@ -2319,5 +2409,34 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       ),
     }))
     persist(sessionId)
+
+    /*
+     * 出图放在这里，且**不 await**：
+     * 正文已经写完，界面必须立刻收尾（去掉流光、放开输入框），
+     * 而生成一张图要十几到几十秒，等它会把整个对话卡住。
+     *
+     * 只对正常完成的回复出图：stopped / error 的正文是残缺的，
+     * 拿它写提示词会画出半截场景。
+     */
+    const imageGen = getImageGenSettings()
+    if (imageGen.enabled && reply.status === 'done') {
+      const text = replyPlainText(reply)
+      if (text) {
+        const session = getSession(sessionId)
+        void maybeGenerateForMessage({
+          messageId: reply.id,
+          text,
+          previousScene: sceneCache.get(reply.id) ?? null,
+          turnIndex: countAssistantTurns(session),
+          knownNames: collectCharacterNames(session),
+          complete: createPromptCompleter(),
+          onScene: (scene) => {
+            if (scene) {
+              sceneCache.set(reply.id, scene)
+            }
+          },
+        })
+      }
+    }
   }
 }

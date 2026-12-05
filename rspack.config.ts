@@ -95,7 +95,30 @@ export const createConfig = ({
     }),
   ],
   performance: { hints: false },
-  devServer: { port: 8090, ...devServer },
+  devServer: {
+    port: 8090,
+    /*
+     * ComfyUI 的代理。
+     *
+     * 为什么要这一层：ComfyUI 有一个 origin 校验中间件
+     * （server.py 的 create_origin_only_middleware），只要请求的 Host 与 Origin
+     * 域名不一致就返回 403。页面跑在 localhost:8090、ComfyUI 在 127.0.0.1:8188，
+     * 浏览器直连必然被拦。
+     *
+     * 这里把 /comfyui/* 转发到本机 ComfyUI，页面请求就变成同源的，
+     * ComfyUI 看到的是没有 Origin 头的服务端请求，直接放行。
+     *
+     * changeOrigin 不能开：开了会改写 Host，请求反而落进 403 分支。
+     */
+    proxy: [
+      {
+        context: ['/comfyui'],
+        target: 'http://127.0.0.1:8188',
+        pathRewrite: { '^/comfyui': '' },
+      },
+    ],
+    ...devServer,
+  },
 })
 
 // eslint-disable-next-line import/no-default-export
