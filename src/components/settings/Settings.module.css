@@ -624,20 +624,34 @@
     flex-direction: column;
   }
 
+  /*
+   * 移动端 tab 栏：三等分铺满，不做横向滚动。
+   *
+   * 原来是 overflow-x: auto + 每个 tab 最小 108px，三个 tab 要 324px 以上，
+   * 窄于这个宽度时第三个 tab 被推出视口。虽然能横向滑动，但滚动条不可见、
+   * 也没有任何提示，用户会以为「出图」这个分区根本不存在。
+   *
+   * 改成 flex: 1 三等分之后，宽度由容器决定，无论多窄都不会溢出。
+   * 文字仍然不换行（nowrap），靠字号与 padding 收敛来适配。
+   */
   .navigation {
     flex-direction: row;
     width: auto;
     margin: 6px -4px;
     padding: 4px 0;
-    overflow-x: auto;
+    /* 不滚动：滚动等于藏东西 */
+    overflow-x: visible;
   }
 
   .navItem {
-    flex: 1 0 auto;
+    flex: 1 1 0;
     justify-content: center;
     width: auto;
-    min-width: 108px;
+    /* 取消最小宽度：它正是溢出的来源 */
+    min-width: 0;
     margin: 0;
+    padding-left: 6px;
+    padding-right: 6px;
     white-space: nowrap;
 
     &:first-child {
