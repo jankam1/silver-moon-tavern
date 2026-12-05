@@ -9,6 +9,7 @@ import {
   useImageGenSettings,
   useImageGenStore,
 } from '../../services/imagegen/index.js'
+import { presentFields } from '../../services/imagegen/structured.js'
 import styles from './GeneratedImagePanel.module.css'
 
 /**
@@ -33,6 +34,24 @@ type Props = {
   knownNames?: string[]
   /** 画风预设 */
   style?: string
+}
+
+/** 七个字段的中文标签，与 structured.ts 的 PROMPT_FIELDS 对应 */
+const FIELD_LABELS: Record<string, string> = {
+  subject: '主体',
+  action: '动作',
+  environment: '环境',
+  lighting: '光线',
+  camera: '镜头',
+  style: '画风',
+  prompt: '完整提示词',
+}
+
+/** 提示词来源的说明，挂在灯箱里让玩家知道这句是怎么来的 */
+const SOURCE_LABELS: Record<string, string> = {
+  structured: '模型结构化输出',
+  'raw-fallback': '模型输出（格式未识别，按原文使用）',
+  local: '本地拼接（模型未参与）',
 }
 
 const formatTime = (value: number): string => {
@@ -179,7 +198,27 @@ export const GeneratedImagePanel = memo(function GeneratedImagePanel({
           <div className={styles.lightboxBody} onClick={(event) => event.stopPropagation()}>
             <img className={styles.lightboxImage} src={imageUrl(settings, active)} alt={active.prompt} />
             <div className={styles.lightboxMeta}>
+              {active.promptSource ? (
+                <span className={styles.lightboxSource}>
+                  提示词来源：{SOURCE_LABELS[active.promptSource] ?? active.promptSource}
+                </span>
+              ) : null}
+              {active.structured && presentFields(active.structured).length > 0 ? (
+                <dl className={styles.lightboxFields}>
+                  {presentFields(active.structured).map((item) => (
+                    <div key={item.field} className={styles.lightboxField}>
+                      <dt className={styles.lightboxFieldKey}>
+                        {FIELD_LABELS[item.field] ?? item.field}
+                      </dt>
+                      <dd className={styles.lightboxFieldValue}>{item.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : null}
               <p className={styles.lightboxPrompt}>{active.prompt}</p>
+              {active.negativePrompt ? (
+                <p className={styles.lightboxNegative}>负面：{active.negativePrompt}</p>
+              ) : null}
               <div className={styles.lightboxActions}>
                 <a
                   className={clsx(styles.lightboxLink)}

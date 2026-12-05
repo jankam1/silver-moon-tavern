@@ -206,3 +206,47 @@
 .lightboxLink:hover {
   text-decoration: underline;
 }
+
+/* 灯箱里的结构化字段表 */
+.lightboxSource {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.lightboxFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px 16px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.lightboxField {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lightboxFieldKey {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.lightboxFieldValue {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.9);
+  word-break: break-word;
+}
+
+.lightboxNegative {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.5);
+  word-break: break-word;
+}

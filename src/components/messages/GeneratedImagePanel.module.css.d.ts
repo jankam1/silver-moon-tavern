@@ -21,5 +21,11 @@ declare const styles: {
   readonly "lightboxPrompt": string;
   readonly "lightboxActions": string;
   readonly "lightboxLink": string;
+  readonly "lightboxSource": string;
+  readonly "lightboxFields": string;
+  readonly "lightboxField": string;
+  readonly "lightboxFieldKey": string;
+  readonly "lightboxFieldValue": string;
+  readonly "lightboxNegative": string;
 };
 export = styles;

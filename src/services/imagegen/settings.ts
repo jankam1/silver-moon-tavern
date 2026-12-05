@@ -58,6 +58,7 @@ const normalize = (input: unknown): ImageGenSettings => {
      */
     endpoint: str('endpoint', base.endpoint).trim().replace(/\/+$/, ''),
     authHeaders: str('authHeaders', base.authHeaders).trim(),
+    promptModelId: str('promptModelId', base.promptModelId),
     workflowJson: str('workflowJson', base.workflowJson),
     positiveNode: str('positiveNode', base.positiveNode),
     positiveField: str('positiveField', base.positiveField),

@@ -20,6 +20,11 @@ import {
   shouldGenerate,
 } from './prompt.js'
 import { EndpointMissingError, runWorkflow } from './client.js'
+import {
+  deriveNegativePrompt,
+  parseStructuredPrompt,
+  type ParseOutcome,
+} from './structured.js'
 import { deleteImages, deleteImagesForMessages, loadImages, saveImages } from './store.js'
 
 /**
@@ -221,26 +226,56 @@ export const maybeGenerateForMessage = async (args: GenerateArgs): Promise<Gener
   upsert(args.messageId, placeholder)
 
   try {
+    /** 提示词的最终形态：正句、负句、结构化字段、来源 */
     let positive = ''
+    let structured = undefined as GeneratedImage['structured']
+    let promptSource: GeneratedImage['promptSource'] = 'local'
+
     if (settings.promptSource === 'llm' && args.complete) {
       try {
         const raw = await args.complete(
           buildPromptInstruction({ text: args.text, scene, subject, style: args.style })
         )
-        positive = sanitizePrompt(raw)
+        /*
+         * 模型回来了不等于格式对了。三条路：
+         * 结构化解析成功 → 用它的 prompt 与字段
+         * 只能当原文用 → 清洗后整段当 prompt
+         * 彻底没内容 → 交给下面的本地拼接
+         *
+         * 超时与请求失败都抛到 catch，此时 raw 不存在，
+         * 直接落到本地拼接——三条降级路径最终都保证有提示词可发。
+         */
+        const cleaned = sanitizePrompt(raw)
+        const outcome: ParseOutcome = parseStructuredPrompt(raw, cleaned)
+        if (outcome.prompt.trim()) {
+          positive = outcome.prompt
+          if (outcome.kind === 'structured') {
+            structured = outcome.structured
+            promptSource = 'structured'
+          } else {
+            promptSource = 'raw-fallback'
+          }
+        }
       } catch {
-        // LLM 那条路失败就退回本地拼接，不让出图整体失败
+        // LLM 那条路失败（含 3 秒超时）就退回本地拼接
         positive = ''
       }
     }
+
     if (!positive) {
       positive = buildLocalPrompt({ scene, subject, style: args.style })
+      promptSource = 'local'
     }
+
+    // 有结构化字段时才按字段推导负面词；纯本地拼接沿用设置里的固定值
+    const negative = structured
+      ? deriveNegativePrompt(structured, settings.negativePrompt, '')
+      : settings.negativePrompt
 
     const result = await runWorkflow({
       settings,
       positive,
-      negative: settings.negativePrompt,
+      negative,
       onProgress: (message) => setRunning(args.messageId, true, message),
     })
 
@@ -248,6 +283,9 @@ export const maybeGenerateForMessage = async (args: GenerateArgs): Promise<Gener
       ...placeholder,
       ...result,
       prompt: positive,
+      negativePrompt: negative,
+      ...(structured ? { structured } : {}),
+      promptSource,
       status: 'done',
     })
     return { ok: true, generated: true }

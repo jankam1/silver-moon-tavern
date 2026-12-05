@@ -25,9 +25,17 @@ import {
 import { parseAuthHeaders, buildRequestHeaders, looksPublic } from '../../src/services/imagegen/auth.js'
 import {
   createDefaultSettings,
+  emptyStructuredPrompt,
   isEndpointConfigured,
+  PROMPT_FIELDS,
   type ImageGenSettings,
 } from '../../src/services/imagegen/types.js'
+import {
+  composePrompt,
+  deriveNegativePrompt,
+  parseStructuredPrompt,
+  presentFields,
+} from '../../src/services/imagegen/structured.js'
 
 export type CheckResult = { name: string; ok: boolean; detail: string }
 
@@ -176,7 +184,9 @@ export const runImageGenVerify = async (): Promise<CheckResult[]> => {
     scene: '他走进酒馆',
     subject: null,
   })
-  check('指令：要求只输出提示词', instruction.includes('只输出提示词'))
+  check('指令：要求输出 JSON 对象', instruction.includes('JSON'), instruction.slice(0, 80))
+  check('指令：列出七个必需字段', instruction.includes('subject') && instruction.includes('lighting'), '')
+  check('指令：禁止代码块与解释', instruction.includes('不要代码块'))
   check('指令：带上原文片段', instruction.includes('他走进酒馆'))
 
   const styledInstruction = buildPromptInstruction({
@@ -340,6 +350,150 @@ export const runImageGenVerify = async (): Promise<CheckResult[]> => {
   check('公网：相对路径不算公网', looksPublic('/comfyui') === false)
   check('公网：trycloudflare 算公网', looksPublic('https://x.trycloudflare.com') === true)
   check('公网：空串不算公网', looksPublic('') === false)
+
+  // ---------------------------------------------------------------- 结构化提示词：解析
+  {
+    const json = JSON.stringify({
+      subject: 'a young swordswoman in a torn grey cloak',
+      action: 'holding a blade at her throat',
+      environment: 'a rain-flooded temple courtyard',
+      lighting: 'single lantern from below',
+      camera: '85mm, shallow depth of field',
+      style: 'cinematic illustration, film grain',
+      prompt: 'a young swordswoman in a torn grey cloak holds a blade at her throat, '
+        + 'rain-flooded temple courtyard, lantern light from below, 85mm, cinematic',
+    })
+    const out = parseStructuredPrompt(json, 'fallback')
+    check('结构化：纯 JSON 解析成功', out.kind === 'structured', out.kind)
+    if (out.kind === 'structured') {
+      check('结构化：subject 字段正确', out.structured.subject.includes('swordswoman'), out.structured.subject)
+      check('结构化：prompt 用模型给的整句', out.prompt.includes('cinematic'), out.prompt)
+      check('结构化：七个字段都有键', PROMPT_FIELDS.every((f) => f in out.structured))
+    }
+  }
+
+  {
+    // 模型爱套代码块
+    const wrapped = '好的，这是提示词：\n\`\`\`json\n' + JSON.stringify({
+      subject: 'a knight',
+      action: 'kneeling',
+      environment: 'a cathedral',
+      prompt: 'a knight kneels in a cathedral',
+    }) + '\n\`\`\`'
+    const out = parseStructuredPrompt(wrapped, 'fallback')
+    check('结构化：能从代码块里挖出 JSON', out.kind === 'structured', out.kind)
+    if (out.kind === 'structured') {
+      check('结构化：挖出后 prompt 正确', out.prompt === 'a knight kneels in a cathedral', out.prompt)
+    }
+  }
+
+  {
+    // 中文字段名
+    const cn = JSON.stringify({
+      主体: '一位老人',
+      动作: '坐在门槛上',
+      环境: '雨后的院子',
+      prompt: 'an old man sitting on a doorstep in a rainy courtyard',
+    })
+    const out = parseStructuredPrompt(cn, 'fallback')
+    check('结构化：中文键名也能识别', out.kind === 'structured', out.kind)
+    if (out.kind === 'structured') {
+      check('结构化：中文主体映射成功', out.structured.subject === '一位老人', out.structured.subject)
+    }
+  }
+
+  {
+    // 缺字段：只有 2 个，刚好够用
+    const sparse = JSON.stringify({ subject: 'a cat', prompt: 'a cat on a windowsill' })
+    const out = parseStructuredPrompt(sparse, 'fallback')
+    check('结构化：两个字段仍可用', out.kind === 'structured', out.kind)
+  }
+
+  {
+    // 字段太少：只有 1 个，应判失败
+    const tooSparse = JSON.stringify({ subject: 'a cat' })
+    const out = parseStructuredPrompt(tooSparse, 'raw text fallback')
+    check('结构化：字段过少判为失败并兜底原文', out.kind === 'raw', out.kind)
+    check('结构化：兜底用传入的原文', out.prompt === 'raw text fallback', out.prompt)
+  }
+
+  {
+    // 完全不是 JSON
+    const prose = 'a lone knight standing in the rain'
+    const out = parseStructuredPrompt(prose, prose)
+    check('结构化：纯文本走原文兜底', out.kind === 'raw' && out.prompt === prose, out.kind)
+  }
+
+  {
+    // 空输入
+    const out = parseStructuredPrompt('', 'fallback')
+    check('结构化：空输入走兜底', out.prompt === 'fallback', out.prompt)
+  }
+
+  {
+    // 残缺 JSON
+    const broken = '{"subject":"a cat","action":"sleeping"'
+    const out = parseStructuredPrompt(broken, 'broken fallback')
+    check('结构化：残缺 JSON 不崩、走兜底', out.kind === 'raw' && out.prompt === 'broken fallback', out.kind)
+  }
+
+  {
+    // JSON 数组应被拒绝
+    const arr = '["a","b"]'
+    const out = parseStructuredPrompt(arr, 'array fallback')
+    check('结构化：JSON 数组被拒绝', out.kind === 'raw', out.kind)
+  }
+
+  // ---------------------------------------------------------------- 结构化：字段合成
+  {
+    const s = { ...emptyStructuredPrompt(), subject: 'a cat', action: 'sleeping', environment: 'a sofa' }
+    const prompt = composePrompt(s)
+    check('合成：无 prompt 时按字段拼', prompt.includes('a cat') && prompt.includes('sleeping'), prompt)
+    check('合成：拼接用逗号分隔', prompt.includes(', '), prompt)
+  }
+
+  {
+    const s = { ...emptyStructuredPrompt(), subject: 'a cat', prompt: 'model wrote this' }
+    check('合成：有 prompt 时优先用 prompt', composePrompt(s) === 'model wrote this', composePrompt(s))
+  }
+
+  // ---------------------------------------------------------------- 结构化：负面推导
+  {
+    const s = { ...emptyStructuredPrompt(), subject: 'portrait of a woman' }
+    const neg = deriveNegativePrompt(s, 'low quality, group shot, crowd', '')
+    check('负面：单人肖像去掉 group shot', !neg.includes('group shot'), neg)
+    check('负面：单人肖像去掉 crowd', !neg.includes('crowd'), neg)
+    check('负面：基础负面词仍保留', neg.includes('low quality'), neg)
+  }
+
+  {
+    const s = { ...emptyStructuredPrompt(), subject: 'a crowd in the marketplace' }
+    const neg = deriveNegativePrompt(s, 'low quality, group shot', '')
+    check('负面：群像时也不挡 group shot', !neg.includes('group shot'), neg)
+    check('负面：群像时保留 low quality', neg.includes('low quality'), neg)
+  }
+
+  {
+    const s = { ...emptyStructuredPrompt(), subject: 'a cat on a sofa' }
+    const neg = deriveNegativePrompt(s, 'low quality, group shot', '')
+    check('负面：无肖像线索时保留 group shot', neg.includes('group shot'), neg)
+  }
+
+  {
+    const s = { ...emptyStructuredPrompt(), subject: 'a face' }
+    const neg = deriveNegativePrompt(s, 'low quality', 'extra bad, deformed')
+    check('负面：附加负面词被并入', neg.includes('extra bad') && neg.includes('deformed'), neg)
+    check('负面：不重复基础词', neg.split('low quality').length - 1 === 1, neg)
+  }
+
+  // ---------------------------------------------------------------- 结构化：字段展示
+  {
+    const s = { ...emptyStructuredPrompt(), subject: 'a cat', lighting: 'soft', prompt: 'x' }
+    const list = presentFields(s)
+    check('展示：只列出非空字段', list.length === 2, String(list.length))
+    check('展示：prompt 不重复出现在字段列表', !list.some((i) => i.field === 'prompt'))
+    check('展示：undefined 返回空数组', presentFields(undefined).length === 0)
+  }
 
   return results
 }

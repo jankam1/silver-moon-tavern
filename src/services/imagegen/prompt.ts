@@ -159,10 +159,15 @@ export const buildLocalPrompt = ({
 }
 
 /**
- * 给 LLM 的润色指令。
+ * 给 LLM 的指令：要求它输出结构化 JSON。
  *
- * 要求它只输出英文提示词，不解释、不加引号：下游直接把它塞进工作流，
- * 多一句「以下是提示词」就会变成画面里的一坨文字。
+ * 为什么不直接让它写一整句：
+ * - 拆成字段后，哪个槽是空的一眼看得出来，方便定位「画歪了是环境没描述对」
+ * - 负面提示词可以按字段推导（有 portrait 就不该再挡 group shot）
+ * - 本地兜底拼接能复用同一套字段，两条路走同一个形状
+ *
+ * prompt 字段仍然要模型自己写好一句通顺的话：扩散模型吃的是自然语言，
+ * 纯 tag 串在 MOSS 这类模型上反而更差。
  */
 export const buildPromptInstruction = ({
   text,
@@ -176,16 +181,27 @@ export const buildPromptInstruction = ({
   style?: string
 }): string =>
   [
-    '你是一个图像生成提示词写手。根据下面的小说片段写一条英文提示词，用于扩散模型出图。',
+    '你是图像生成提示词写手。根据下面的小说片段，输出一个 JSON 对象，用来给扩散模型出图。',
     '',
-    '要求：',
-    '- 只输出提示词本身，一行，不要引号、不要解释、不要分点。',
-    '- 英文，逗号分隔的画面要素：主体外貌与动作、服装、环境、光线、镜头、画质词。',
-    '- 75 个词以内，具体名词优先，不要抽象抒情。',
-    '- 如果片段里有明确的人物，写清楚是人物本身而不是「someone」。',
-    style ? `- 以下画风必须保留：${style}` : '- 默认画风：cinematic illustration, dramatic lighting, detailed environment',
+    'JSON 必须正好包含这七个字符串字段：',
+    '{"subject":"", "action":"", "environment":"", "lighting":"", "camera":"", "style":"", "prompt":""}',
     '',
-    '片段：',
+    '各字段要求：',
+    '- subject：画面主体，外貌、年龄感、发型、服装。有明确人物时写清楚是谁，不要写 someone。',
+    '- action：主体此刻的动作或姿态。',
+    '- environment：所处环境，具体到可画：地点、地面、背景物件、天气。',
+    '- lighting：光线方向与性质，例如 single softbox from the left / backlit by sunset。',
+    '- camera：镜头与构图，例如 85mm portrait / wide angle low shot / shallow depth of field。',
+    '- style：画风与质感，例如 cinematic illustration, film grain, editorial print。',
+    '- prompt：把以上六项合成一句通顺的英文，逗号分隔，不超过 75 词，这是真正送进模型的那句。',
+    '',
+    '硬性要求：',
+    '- 只输出 JSON 本身，不要代码块、不要解释、不要前后缀。',
+    '- 全部用英文。',
+    '- 不要输出与画面无关的抒情内容。',
+    style ? `- style 字段必须保留这个画风：${style}` : '- style 默认用 cinematic illustration, dramatic lighting, detailed environment。',
+    '',
+    '小说片段：',
     text.slice(0, 1200),
     '',
     scene ? `镜头（原文句）：${scene}` : '',

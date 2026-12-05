@@ -46,6 +46,13 @@ export type ImageGenSettings = {
    * 公网穿透暴露 ComfyUI 时靠它挡住白嫖；本机使用留空即可。
    */
   authHeaders: string
+  /**
+   * 写提示词专用的模型。
+   *
+   * 空串 = 跟随主对话当前模型。填了它就用那个模型（一般挑最便宜的），
+   * 因为写一段英文提示词是典型的低智力任务，用 v4-pro 纯属浪费。
+   */
+  promptModelId: string
   /** 用户自建的 txt2img 工作流（API 格式 JSON）。留空则用内置的 MOSS 模板 */
   workflowJson: string
   /** 正向提示词在节点图里的位置：节点 id + inputs 字段名 */
@@ -73,6 +80,7 @@ export const createDefaultSettings = (isDev: boolean): ImageGenSettings => ({
   enabled: false,
   endpoint: isDev ? DEV_DEFAULT_ENDPOINT : '',
   authHeaders: '',
+  promptModelId: '',
   workflowJson: '',
   positiveNode: '10',
   positiveField: 'text',
@@ -97,6 +105,41 @@ export const isEndpointConfigured = (
   settings: Pick<ImageGenSettings, 'endpoint'>
 ): boolean => settings.endpoint.trim().length > 0
 
+/**
+ * 模型返回的结构化提示词。
+ *
+ * 为什么要拆字段而不让模型直接给一整句：
+ * - 字段缺失一眼看得出来（哪个槽是空的就说明哪一步没想清楚）
+ * - 可以按字段推导负面提示词（有 portrait 就别再挡 group shot）
+ * - 本地兜底拼接时能复用同一套字段，不依赖模型
+ *
+ * prompt 字段是真正送去 ComfyUI 的那句；其余字段是给人看和给逻辑用的。
+ */
+export const PROMPT_FIELDS = [
+  'subject',
+  'action',
+  'environment',
+  'lighting',
+  'camera',
+  'style',
+  'prompt',
+] as const
+
+export type PromptField = (typeof PROMPT_FIELDS)[number]
+
+export type StructuredPrompt = Record<PromptField, string>
+
+/** 空的结构化提示词，兜底时逐字段填 */
+export const emptyStructuredPrompt = (): StructuredPrompt => ({
+  subject: '',
+  action: '',
+  environment: '',
+  lighting: '',
+  camera: '',
+  style: '',
+  prompt: '',
+})
+
 /** 从正文里解析出的一张图。 */
 export type GeneratedImage = {
   id: string
@@ -104,9 +147,16 @@ export type GeneratedImage = {
   filename: string
   subfolder: string
   type: string
-  /** 触发这张图的提示词 */
+  /** 触发这张图的提示词（真正送给 ComfyUI 的那句） */
   prompt: string
   negativePrompt: string
+  /**
+   * 模型给的结构化字段。本地兜底或模型没给全时字段为空串，
+   * 界面照常显示 prompt，不会因为缺字段就显示不出来。
+   */
+  structured?: StructuredPrompt
+  /** 提示词的来源：模型结构化 / 模型原文兜底 / 本地拼接 */
+  promptSource?: 'structured' | 'raw-fallback' | 'local'
   createdAt: number
   /** 生成失败时保留原因，界面上显示为一条错误而不是空白 */
   error?: string

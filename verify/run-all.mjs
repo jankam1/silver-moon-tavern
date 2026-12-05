@@ -171,6 +171,12 @@ const SUITES = [
     fn: 'runImageGenVerify',
     desc: '出图提示词与工作流改写',
   },
+  {
+    name: 'imagegen-fallback',
+    module: 'imagegen-fallback-verify',
+    fn: 'runImageGenFallbackVerify',
+    desc: '超时与 JSON 解析降级',
+  },
 ]
 
 const filter = process.argv[2]

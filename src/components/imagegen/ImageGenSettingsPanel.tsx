@@ -17,6 +17,7 @@ import {
   validateWorkflow,
 } from '../../services/imagegen/index.js'
 import { MOSS_PRESET_WORKFLOW } from '../../services/imagegen/presets.js'
+import { AVAILABLE_MODELS, useSettings } from '../../services/settings.js'
 import styles from './ImageGenSettings.module.css'
 
 /**
@@ -77,6 +78,9 @@ const describeFailure = (result: ConnectionResult): { tone: 'ok' | 'bad'; text: 
 
 export const ImageGenSettingsPanel = () => {
   const settings = useImageGenSettings()
+  const activeProvider = useSettings((state) =>
+    state.providers.find((item) => item.id === state.activeProviderId)
+  )
   const [pinging, setPinging] = useState(false)
   const [pingResult, setPingResult] = useState<ConnectionResult | null>(null)
   const [draft, setDraft] = useState<ImageGenSettings>(settings)
@@ -217,6 +221,29 @@ export const ImageGenSettingsPanel = () => {
             <option value="llm">交给模型写（更贴合场景，多一次短请求）</option>
             <option value="local">本地拼（不花钱，质量一般）</option>
           </select>
+        </label>
+
+        <label className={styles.field}>
+          <span className={styles.label}>提示词模型</span>
+          <select
+            className={styles.select}
+            value={draft.promptModelId}
+            onChange={(event) => patch({ promptModelId: event.target.value })}
+            disabled={draft.promptSource === 'local'}
+          >
+            <option value="">
+              跟随主对话（{activeProvider?.model ?? '未配置'}）
+            </option>
+            {AVAILABLE_MODELS.map((model) => (
+              <option key={model.value} value={model.value}>
+                {model.label}
+              </option>
+            ))}
+          </select>
+          <span className={styles.help}>
+            写提示词是低智力任务，建议选便宜快的模型。写提示词请求固定关闭深度思考，
+            并且有 3 秒硬超时——超时直接退回本地拼接，不会卡住对话。
+          </span>
         </label>
 
         <label className={styles.field}>

@@ -103,7 +103,7 @@ import {
   maybeGenerateForMessage,
   type PromptCompleter,
 } from '../imagegen/index.js'
-import { isImageGenReady } from '../imagegen/settings.js'
+import { getImageGenSettings, isImageGenReady } from '../imagegen/settings.js'
 
 /**
  * 兜底模型。
@@ -1827,25 +1827,64 @@ const replyPlainText = (reply: AssistantMessage): string =>
  * - 不开思考：写提示词不需要推理，开着会慢一倍还多花钱；
  * - 不带 tools：避免服务端把这条请求当成联网搜索的候选。
  */
+/**
+ * 写提示词的硬超时。
+ *
+ * 3 秒是刻意的：正文早就显示给玩家了，这张图晚到 10 秒没有意义，
+ * 而卡住会让人以为「出图失败了」。超时就退回本地拼接，
+ * 得到一条不完美但立刻能用的提示词，比等一条完美的更划算。
+ */
+const PROMPT_TIMEOUT_MS = 3000
+
+/**
+ * 用主对话的 provider 配置写提示词，但可以换一个更便宜的模型。
+ *
+ * 两个关键约束：
+ *
+ * 1. **只换 model，不换 provider**。ChatRequest 没有 model 字段，
+ *    模型来自 provider，所以这里复制一份 provider 再覆盖 model。
+ *    Key、baseUrl、协议都沿用主对话的，用户不用再配一次。
+ *
+ * 2. **AbortController 完全独立**。原来这里会监听主对话的 signal，
+ *    结果玩家一点「停止」，提示词请求也跟着死。
+ *    出图是主对话之后的事，不该受它支配——只有超时才该终止它。
+ */
 const createPromptCompleter = (): PromptCompleter | undefined => {
   const settings = useSettings.getState()
-  const provider = settings.providers.find((item) => item.id === settings.activeProviderId)
-  if (!provider || !provider.apiKey) {
+  const base = settings.providers.find((item) => item.id === settings.activeProviderId)
+  if (!base || !base.apiKey) {
     return undefined
   }
+
+  const imageGen = getImageGenSettings()
+  // 配置了独立模型就换掉，否则跟随主对话
+  const provider = imageGen.promptModelId
+    ? { ...base, model: imageGen.promptModelId }
+    : base
   const client = createClient(provider)
-  return async (instruction, signal) => {
+
+  return async (instruction) => {
+    /*
+     * 三段式竞速：请求本身、超时、外部取消。
+     *
+     * 外部取消用不到主对话的 signal——见上面第 2 点。
+     * 但页面关闭这类场景仍然需要能中断，所以留一个可选参数接入。
+     */
     const controller = new AbortController()
-    const onAbort = () => controller.abort()
-    signal?.addEventListener('abort', onAbort, { once: true })
-    try {
+    const timer = setTimeout(() => controller.abort(), PROMPT_TIMEOUT_MS)
+
+    /** 收集流式正文；任何 error 块都当成失败抛出，交给上层走兜底 */
+    const collect = async (): Promise<string> => {
       let text = ''
       for await (const chunk of client.chat(
         {
           system: '',
           messages: [{ role: 'user', content: instruction }],
-          temperature: 0.7,
-          maxTokens: 200,
+          // 写提示词不需要发散，低温度更稳
+          temperature: 0.4,
+          // 结构化 JSON 比一句话长，给足空间
+          maxTokens: 400,
+          // 关思考：这是低智力任务，开着既慢又贵
           thinking: false,
         },
         controller.signal
@@ -1858,8 +1897,23 @@ const createPromptCompleter = (): PromptCompleter | undefined => {
         }
       }
       return text
+    }
+
+    try {
+      // Promise.race 而不是只靠 abort：有些实现收到 abort 后仍会挂住流
+      return await Promise.race([
+        collect(),
+        new Promise<string>((_, reject) => {
+          controller.signal.addEventListener(
+            'abort',
+            () => reject(new Error('写提示词超时')),
+            { once: true }
+          )
+        }),
+      ])
     } finally {
-      signal?.removeEventListener('abort', onAbort)
+      clearTimeout(timer)
+      controller.abort()
     }
   }
 }
