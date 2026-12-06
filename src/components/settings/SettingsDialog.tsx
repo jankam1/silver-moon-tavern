@@ -41,7 +41,6 @@ import { ApiKeyConfirm, ApiKeyField, useApiKeyEditor } from './ApiKeyField.js'
 import { PromptSetting } from './PromptSetting.js'
 import { SearchSettingsField } from './SearchSettingsField.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
-import { ImageGenSettingsPanel } from '../imagegen/ImageGenSettingsPanel.js'
 import styles from './Settings.module.css'
 
 /**
@@ -61,7 +60,6 @@ const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode
     icon: <IconSettingsOutline16 />,
   },
   { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
-  { value: 'imagegen', label: 'settingDialogAsideImageGenOptionLabel', icon: <IconDataOutline16 /> },
 ]
 
 const SettingsContent = ({
@@ -116,8 +114,6 @@ const SettingsContent = ({
               <LocationSetting />
               <PromptSetting />
             </>
-          ) : section === 'imagegen' ? (
-            <ImageGenSettingsPanel />
           ) : (
             <>
               <ApiKeyField editor={apiKeyEditor} />

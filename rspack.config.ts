@@ -125,12 +125,11 @@ export const createConfig = ({
       meta: { 'application-version': version },
     }),
     /*
-     * NODE_ENV 必须显式注入。
+     * NODE_ENV 显式注入。
      *
-     * mode: 'production' 时 rspack 通常会自动替换 process.env.NODE_ENV，
-     * 但这依赖具体版本的默认行为；浏览器里 process 本身不存在，
-     * 漏掉就会变成 "process is not defined" 的运行时崩溃。
-     * 出图模块用它决定默认 endpoint（开发 /comfyui、生产留空），必须稳定。
+     * mode: 'production' 时 rspack 通常会自动替换，但这依赖具体版本的默认行为；
+     * 浏览器里 process 本身不存在，漏掉就是 "process is not defined" 的运行时崩溃。
+     * main.tsx 用它决定要不要注册 Service Worker，这个判断必须稳定。
      */
     new rspack.DefinePlugin({
       __API_ORIGIN__: JSON.stringify(apiOrigin),
@@ -153,36 +152,7 @@ export const createConfig = ({
     }),
   ],
   performance: { hints: false },
-  devServer: {
-    port: 8090,
-    /*
-     * ComfyUI 的开发代理 —— **只在开发服务器上有意义**。
-     *
-     * 为什么不放进生产构建：BYOC 架构下地址由用户自己填，
-     * 打包一个写死的 /comfyui 只会让线上页面去请求一个不存在的路径。
-     * devServer 本身在 rspack build 时就不会被使用，但这里仍然显式门控，
-     * 免得将来有人把 devServer 配置复用到 preview 服务器上时踩到这个坑。
-     *
-     * 为什么开发环境要这一层：ComfyUI 有一个 origin 校验中间件
-     * （server.py 的 create_origin_only_middleware），Host 与 Origin 域名不一致
-     * 就返回 403。页面在 localhost:8090、ComfyUI 在 127.0.0.1:8188，
-     * 浏览器直连必然被拦；转发一层之后 ComfyUI 看到的是无 Origin 头的服务端请求。
-     *
-     * changeOrigin 不能开：开了会改写 Host，请求反而落进 403 分支。
-     */
-    ...(dev
-      ? {
-          proxy: [
-            {
-              context: ['/comfyui'],
-              target: 'http://127.0.0.1:8188',
-              pathRewrite: { '^/comfyui': '' },
-            },
-          ],
-        }
-      : {}),
-    ...devServer,
-  },
+  devServer: { port: 8090, ...devServer },
 })
 
 // eslint-disable-next-line import/no-default-export

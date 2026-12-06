@@ -35,7 +35,6 @@ import {
   type MessageVersions,
   type SelectMessageVersion,
 } from './BranchSwitcher.js'
-import { GeneratedImagePanel } from './GeneratedImagePanel.js'
 import styles from './AssistantMessage.module.css'
 
 const TOP_UP_URL = 'https://platform.deepseek.com/top_up'
@@ -114,14 +113,6 @@ export const AssistantMessage = memo(function AssistantMessage({
           cacheKey={message.id}
           disableLink={false}
           sources={view.sources}
-        />
-      ) : null}
-      {/* 出图：贴在这条回复的正文下面，只在开关打开时才渲染 */}
-      {answer && !refused && !streaming ? (
-        <GeneratedImagePanel
-          messageId={message.id}
-          text={answer.text}
-          isLast={isLast}
         />
       ) : null}
       {/* 行动选项：点一下填进输入框（可再改），不直接发送，避免误触既花钱又不可撤回 */}
