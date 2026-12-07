@@ -475,7 +475,15 @@ const isStaticSection = (section: PromptSection): boolean => section.mode !== 'd
  * 注意：这是「卡片那部分」。真正发给模型的 System 由 buildSystemPrompt
  * 把用户自定义的模板和它拼起来，见下面的重叠说明。
  */
-export const buildCardPrompt = (card: StoryCard): string => {
+/**
+ * 拼出**卡片自身**的静态提示（不含全局规则）。
+ *
+ * 与 buildCardPrompt 的差别只有一个：不含 INTERACTION / IMAGE / EMOJI
+ * 这三段全局规则。它们对每张卡都一样，也不归用户编辑，
+ * 算进「卡片预算」里等于凭空占了近千字配额——预算提醒本来是提醒
+ * 「你自己写太多了」，掺进固定开销就失去意义。
+ */
+const buildCardOwnPrompt = (card: StoryCard): string => {
   const parts: string[] = []
   for (const section of card.prompt.sections) {
     if (!isStaticSection(section)) {
@@ -489,6 +497,29 @@ export const buildCardPrompt = (card: StoryCard): string => {
   if (card.prompt.forbidden.trim()) {
     parts.push(`【禁止事项】\n${card.prompt.forbidden.trim()}`)
   }
+  return parts.join('\n\n')
+}
+
+/**
+ * 拼出一张故事卡的**静态**系统提示（含全局规则）。
+ *
+ * 只收 static 段：role / world / rules / cast / narrative / protocol，
+ * 以及 prompt.forbidden。dynamic 段（events / memory）走 buildDynamicBlocks，
+ * 最终注入到本轮 user 的后缀里。
+ *
+ * 这个函数的结果必须是「同一张卡片永远得到同一串字节」：
+ * 它进了 DeepSeek 的前缀缓存，只要一个字符变了，后面的全部历史都要重新计费。
+ * 所以这里绝不允许出现时间、随机 id、每轮变化的数值。
+ * （唯一会变的是用户自己在设定库里改了卡片——那是主动行为，缓存失效也合理。）
+ *
+ * 超过 budget 时只做提醒，不截断——截断比超预算更伤质量。
+ * 预算只统计卡片自己的部分，见 promptLength。
+ *
+ * 注意：这是「卡片那部分」。真正发给模型的 System 由 buildSystemPrompt
+ * 把用户自定义的模板和它拼起来，见下面的重叠说明。
+ */
+export const buildCardPrompt = (card: StoryCard): string => {
+  const own = buildCardOwnPrompt(card)
   /**
    * 交互规则固定追加在最后。
    *
@@ -496,12 +527,9 @@ export const buildCardPrompt = (card: StoryCard): string => {
    * 改常量不会影响已经建好的卡——玩家手上那些卡永远拿不到新规则。
    * 这里追加则对所有卡立即生效，且同一张卡每次拼出的字节完全一致。
    */
-  parts.push(INTERACTION_OPTIONS_RULE)
-  // 附图处理规则：不写进卡片，才能对所有已建好的卡立即生效
-  parts.push(IMAGE_INPUT_RULE)
-  // Emoji 点缀规则同样对所有卡生效：它是全局的文体约束，跟具体卡片无关
-  parts.push(EMOJI_STYLE_RULE)
-  return parts.join('\n\n')
+  return [own, INTERACTION_OPTIONS_RULE, IMAGE_INPUT_RULE, EMOJI_STYLE_RULE]
+    .filter(Boolean)
+    .join('\n\n')
 }
 
 /**
@@ -562,8 +590,14 @@ export const buildDynamicBlocks = (
     return body ? [{ id: section.id, title: section.title, body }] : []
   })
 
-/** 估算静态 System 的字数（按字符计），供编辑器显示预算。 */
-export const promptLength = (card: StoryCard): number => buildCardPrompt(card).length
+/**
+ * 估算**用户可编辑部分**的字数，供编辑器显示预算。
+ *
+ * 只算卡片自己写的段（世界边界 / 判定规则 / 角色等），
+ * 不含三段全局规则：那近千字对每张卡都一样、用户也改不了，
+ * 算进来会让每一张卡一开局就「超预算」，提醒从此没有信息量。
+ */
+export const promptLength = (card: StoryCard): number => buildCardOwnPrompt(card).length
 
 /** 供编辑面板使用的单段摘要：原始值、生成值、生效长度都摆出来，界面不用自己再算一遍。 */
 export type PromptSectionSummary = {

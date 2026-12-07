@@ -6,6 +6,8 @@
  * 状态行应该带哪些字段、没有状态时是否退回原文。
  */
 import { createRulesModule, createStoryCard } from '../../src/services/story/defaults.js'
+import { normalizeCard } from '../../src/services/story/db.js'
+import { buildBuiltinModule } from '../../src/services/story/modules.js'
 import {
   buildDynamicBlocks,
   buildCardPrompt,
@@ -215,9 +217,51 @@ export const runPromptVerify = async (): Promise<CheckResult[]> => {
   )
 
   // ---------- 预算 ----------
-  check('预算：能算出字数', promptLength(card) > 0 && promptLength(card) === buildCardPrompt(card).length)
+  // 预算只统计卡片自己的内容：全局规则（选项/附图/Emoji）每张卡都一样，
+  // 算进去会让每张卡一开局就「超预算」，提醒失去意义。
+  const cardOnly = promptLength(card)
+  const full = buildCardPrompt(card)
+  check('预算：能算出字数', cardOnly > 0, String(cardOnly))
+  check(
+    '预算：小于含全局规则的完整 System',
+    cardOnly < full.length,
+    `${cardOnly} vs ${full.length}`
+  )
+  check(
+    '预算：完整 System 仍包含卡片内容与全局规则',
+    full.includes('三座城邦共用一个枯竭的水源') && full.includes('[选项1]') && full.includes('[防上帝视角') === false
+  )
   const sections = describeSections(card)
   check('预算：逐段长度可列', sections.length === 8 && sections.every((s) => typeof s.length === 'number'))
+
+  // 预算默认值与内置模组：内置卡自己约 4256 字，旧的 3000 会让它一开局就报警
+  const builtin = buildBuiltinModule('silver-moon')
+  check('预算：内置模组卡存在', builtin !== null, String(builtin))
+  if (builtin) {
+    check(
+      '预算：内置卡的开局预算容得下它自己',
+      promptLength(builtin) <= builtin.prompt.budget,
+      `${promptLength(builtin)} / ${builtin.prompt.budget}`
+    )
+    check(
+      '预算：新默认值大于旧默认 3000',
+      builtin.prompt.budget > 3000,
+      String(builtin.prompt.budget)
+    )
+    // 旧卡片迁移：存的还是 3000 的卡要升到新默认，用户改过的值保留
+    const legacy = normalizeCard({ ...builtin, prompt: { ...builtin.prompt, budget: 3000 } })
+    check(
+      '迁移：旧默认预算 3000 升到新默认',
+      legacy.prompt.budget === builtin.prompt.budget,
+      String(legacy.prompt.budget)
+    )
+    const customBudget = normalizeCard({ ...builtin, prompt: { ...builtin.prompt, budget: 4200 } })
+    check(
+      '迁移：用户自定义预算保持不变',
+      customBudget.prompt.budget === 4200,
+      String(customBudget.prompt.budget)
+    )
+  }
 
   // ---------- 空卡 ----------
   const empty = createStoryCard('空卡')

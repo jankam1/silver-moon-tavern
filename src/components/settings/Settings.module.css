@@ -390,8 +390,9 @@
 .promptEditor {
   box-sizing: border-box;
   width: 100%;
-  min-height: 168px;
-  max-height: 320px;
+  /* 压低高度：下面还有片段区，编辑器占满一屏会把片段推到看不见的地方 */
+  min-height: 120px;
+  max-height: 240px;
   padding: 10px 12px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 12px;

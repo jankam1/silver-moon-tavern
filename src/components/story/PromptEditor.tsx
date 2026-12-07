@@ -4,6 +4,7 @@ import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
 import {
   buildCardPrompt,
+  promptLength,
   describeSections,
   type PromptSectionSummary,
 } from '../../services/story/prompt.js'
@@ -169,7 +170,9 @@ export const PromptEditor = ({
   const [showAll, setShowAll] = useState(false)
   const sections = describeSections(card)
   const editing = sections.find((section) => section.id === editingId)
-  const total = buildCardPrompt(card).length
+  // 只统计卡片自身的内容：全局规则（选项/附图/Emoji）每张卡都一样，
+  // 算进预算会让每张卡一开局就「超预算」，提醒就没有意义了
+  const total = promptLength(card)
   const over = total > card.prompt.budget
   const dynamicCount = sections.filter((section) => !section.static).length
 

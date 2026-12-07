@@ -286,8 +286,29 @@ export const DEFAULT_ROLE_PROMPT = [
  * 注意 role 段里绝不能出现时间、地点、HP 这类运行时的东西，
  * 它就是「你是谁、怎么工作」，玩家的状态由后缀负责。
  */
+/**
+ * 系统提示的字数预算。
+ *
+ * 口径：**只算卡片自身能进 System 的内容**（手写段 + 自动段 + 禁止事项），
+ * 不含对每张卡都一样的全局规则（选项 / 附图 / Emoji，共约 920 字）。
+ * 见 prompt.ts 的 promptLength。
+ *
+ * 为什么是 6000 不是 3000：内置模组「银月城异闻录」自带的世界观、判定规则、
+ * 角色与关系合计就有约 3000 字，加上身份总则与输出协议共 4256。
+ * 旧的 3000 会让**每一张内置卡一开局就报超预算**，提醒从此失去信息量——
+ * 一个永远亮着的红灯等于没有红灯。
+ *
+ * 6000 留出约 1700 字余量：够玩家再补几段自己的设定，
+ * 真写爆时才提醒。换算成 token 约 4k，相对于 1M 上下文微不足道，
+ * 但这个数字仍然有意义：它提醒玩家 System 越长，前缀缓存失效的代价越大。
+ */
+const DEFAULT_PROMPT_BUDGET = 6000
+
+/** 供其他模块兜底使用，避免同一个数字散落多处 */
+export const PROMPT_BUDGET = DEFAULT_PROMPT_BUDGET
+
 export const createPromptModule = (): PromptModule => ({
-  budget: 3000,
+  budget: DEFAULT_PROMPT_BUDGET,
   forbidden: '',
   sections: [
     {

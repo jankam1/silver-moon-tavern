@@ -1,5 +1,6 @@
 import type { IDBPDatabase } from 'idb'
 import type { ChatDB } from '../chat/db.js'
+import { PROMPT_BUDGET } from './defaults.js'
 import { STORY_SCHEMA_VERSION, type Character, type StoryCard, type StorySave } from './types.js'
 
 /**
@@ -28,7 +29,8 @@ const normalizeCharacter = (character: Character): Character => ({
  * 读入的卡片可能来自旧版本或人工导入，补齐缺省字段后再交给界面。
  * 缺字段时补空值而不是抛错，保证一张坏卡不会让整个列表打不开。
  */
-const normalizeCard = (card: StoryCard): StoryCard => ({
+/** 归一化一张卡：补齐缺字段、迁移旧预算。导出供测试直接验证迁移规则。 */
+export const normalizeCard = (card: StoryCard): StoryCard => ({
   ...card,
   schemaVersion: card.schemaVersion ?? STORY_SCHEMA_VERSION,
   world: {
@@ -83,10 +85,27 @@ const normalizeCard = (card: StoryCard): StoryCard => ({
   prompt: {
     ...card.prompt,
     sections: card.prompt?.sections ?? [],
-    budget: card.prompt?.budget ?? 3000,
+    /**
+     * 缺省预算与 defaults.ts 保持一致（同一个数字写在两处必然会漂移）。
+     *
+     * 迁移：旧版本把预算写死成 3000，而内置模组的卡自己就有约 4256 字，
+     * 于是每次打开都报「超出预算」。这里把**仍然是旧默认值 3000 的**卡升到新默认——
+     * 用户手动调过的其它数值（≥3000 且 ≠3000）一律保留，不覆盖他的选择。
+     */
+    budget: migrateBudget(card.prompt?.budget),
     forbidden: card.prompt?.forbidden ?? '',
   },
 })
+
+/** 旧默认预算；遇到它就把卡升到新默认 */
+const LEGACY_PROMPT_BUDGET = 3000
+
+const migrateBudget = (budget: number | undefined): number => {
+  if (budget === undefined || budget === LEGACY_PROMPT_BUDGET) {
+    return PROMPT_BUDGET
+  }
+  return budget
+}
 
 /** 读取全部故事卡，按更新时间倒序。 */
 export const listStoryCards = async (db: IDBPDatabase<ChatDB>): Promise<StoryCard[]> => {
