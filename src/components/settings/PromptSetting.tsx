@@ -11,6 +11,7 @@ import { DEFAULT_PROMPTS } from '../../services/prompts/defaultPrompts.js'
 import { useTranslate } from '../../i18n/index.js'
 import { Select } from '../base/Select.js'
 import { Button } from '../base/Button.js'
+import { PromptSnippets } from './PromptSnippets.js'
 import styles from './Settings.module.css'
 
 /**
@@ -156,6 +157,7 @@ export const PromptSetting = () => {
           </Button>
         </div>
       </div>
+      <PromptSnippets />
     </div>
   )
 }

@@ -5,6 +5,7 @@ import {
   INTERACTION_OPTIONS_RULE,
   type PromptMode,
 } from '../prompts/defaultPrompts.js'
+import { appendSnippets, type PromptSnippet } from '../prompts/snippets.js'
 import { CLOCK_ADVANCE_RULE, WHEN_TO_CHECK } from './defaults.js'
 import type { Character, PromptSection, StoryCard } from './types.js'
 
@@ -517,23 +518,31 @@ export const buildCardPrompt = (card: StoryCard): string => {
  * 就会和卡片里那一段直接打架——两套「你是谁」互相覆盖，行为不可预期。
  * 设定库才是跑团提示的唯一来源，设置里的正文只服务没有卡片的对话。
  *
+ * **片段（snippets）三条路径都追加**：它们是「额外的硬规则」，
+ * 与「谁是主持」无关，绑不绑卡都该生效。关闭的片段不参与。
+ *
  * 缓存红线不变：这里的所有输入都只来自「设置」和「卡片」，全是静态内容；
  * memory / worldbook / 时间这些逐轮变化的东西一律走本轮 user 后缀。
+ * 拼装是纯函数，同一份配置重复调用得到逐字节相同的结果。
  */
 export const buildSystemPrompt = ({
   card,
   mode,
   custom,
+  snippets,
 }: {
   card?: StoryCard
   mode: PromptMode
   /** 用户保存的两种模板；缺字段时回落到内置默认 */
   custom?: Partial<Record<PromptMode, string>>
+  /** 可开关的提示词片段；只取 enabled 的追加到末尾 */
+  snippets?: PromptSnippet[]
 }): string => {
-  if (mode === 'tavern' && card) {
-    return buildCardPrompt(card)
-  }
-  return (custom?.[mode] ?? DEFAULT_PROMPTS[mode]).trim()
+  const base =
+    mode === 'tavern' && card
+      ? buildCardPrompt(card)
+      : (custom?.[mode] ?? DEFAULT_PROMPTS[mode]).trim()
+  return appendSnippets(base, snippets)
 }
 
 /**

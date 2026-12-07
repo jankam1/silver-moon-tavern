@@ -453,6 +453,150 @@
   animation: search-key-saved-fade 2s var(--ds-ease-in-out) forwards;
 }
 
+/* ---------- 提示词片段 ---------- */
+
+.snippets {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+  padding-top: 12px;
+  /* 与上方的正文编辑器分开，两者是不同的东西 */
+  border-top: 1px solid var(--dsw-alias-border-l2-darkmode-thin);
+}
+
+.snippetsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.snippetsHint {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.snippetsEmpty {
+  padding: 12px 0;
+  font-size: 13px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.snippetList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.snippetRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  transition: background-color var(--ds-transition-duration) var(--ds-ease-in-out);
+
+  &:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+/* 标题本身就是按钮：点它进编辑，和点右侧铅笔等价 */
+.snippetName {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 2px;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-primary);
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.snippetActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.snippetsFooter {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.snippetRestore {
+  padding: 2px 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+
+  &:hover {
+    color: var(--dsw-alias-brand-text);
+    text-decoration: underline;
+  }
+}
+
+/* 片段编辑弹窗：比默认弹窗宽一点，长提示词要能看清 */
+.snippetDialog {
+  width: 520px;
+  max-width: calc(100vw - 32px);
+}
+
+.snippetForm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.snippetFieldLabel {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.snippetInput,
+.snippetTextarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background-color: var(--dsw-specific-input-major);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+  outline: none;
+
+  &:focus {
+    border-color: var(--dsw-alias-brand-primary);
+  }
+}
+
+.snippetTextarea {
+  min-height: 160px;
+  max-height: 320px;
+  resize: vertical;
+  overflow: auto;
+}
+
 .searchKeyLink {
   color: var(--dsw-alias-brand-text);
   text-decoration: none;

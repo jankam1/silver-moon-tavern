@@ -1,15 +1,23 @@
 import { create } from 'zustand'
+import { createId } from '../utils/id.js'
 import type { TtsVoice } from './api/speech.js'
 import type { ChatModel } from './api/types.js'
 import { createDefaultProvider, DEFAULT_PROVIDER_ID, normalizeProviders } from './llm/defaults.js'
 import type { LlmProvider } from './llm/types.js'
 import { normalizeLocation, type UserLocation } from './location.js'
 import { DEFAULT_PROMPTS, type PromptMode } from './prompts/defaultPrompts.js'
+import {
+  createDefaultSnippets,
+  DEFAULT_SNIPPET_ID,
+  resolveInitialSnippets,
+  type PromptSnippet,
+} from './prompts/snippets.js'
 import type { SearchKeys, SearchMode } from './search/providers.js'
 import { canSearch } from './search/uiState.js'
 
 export type { SearchKeys, SearchMode } from './search/providers.js'
 export type { PromptMode } from './prompts/defaultPrompts.js'
+export type { PromptSnippet } from './prompts/snippets.js'
 
 /**
  * 默认模型。
@@ -99,6 +107,13 @@ type Settings = {
    * 不回落默认——想恢复由界面上的「恢复默认」按钮承担。
    */
   customPrompts: Record<PromptMode, string>
+  /**
+   * 可开关的提示词片段。
+   *
+   * 与 customPrompts 的分工：正文是「你是谁」，片段是「额外的硬规则」。
+   * 拼装时只取 enabled 的，按数组顺序追加到 System 末尾。
+   */
+  promptSnippets: PromptSnippet[]
   siderCollapsed: boolean
   /** 输入框上方的状态条是否显示；默认开——玩家不知道有这个开关就不会去开 */
   statusBarVisible: boolean
@@ -119,6 +134,7 @@ const KEYS = {
   searchSettings: 'chat-demo:search-settings',
   promptMode: 'chat-demo:prompt-mode',
   customPrompts: 'chat-demo:custom-prompts',
+  promptSnippets: 'chat-demo:prompt-snippets',
   siderCollapsed: 'chat-demo:sider-collapsed',
   statusBarVisible: 'chat-demo:status-bar',
 } as const
@@ -326,6 +342,23 @@ export const resolveInitialCustomPrompts = (saved: string | null): Record<Prompt
 
 const initialCustomPrompts = () => resolveInitialCustomPrompts(read(KEYS.customPrompts))
 
+const initialSnippets = () => {
+  const saved = read(KEYS.promptSnippets)
+  const snippets = resolveInitialSnippets(saved)
+  /**
+   * 首次运行时把预置片段**落盘**。
+   *
+   * 只放内存是不够的：`resolveInitialSnippets` 每次启动都会再走一遍，
+   * 表面上看起来正常，但用户一旦改过任何一条（toggle 会整份写回），
+   * 或者由于任何原因读到空，就会分裂成两套状态。
+   * 首次即落盘，「有没有存过」从此有明确答案。
+   */
+  if (saved === null) {
+    write(KEYS.promptSnippets, JSON.stringify(snippets))
+  }
+  return snippets
+}
+
 /** 当前选中的 provider；列表为空时返回 undefined。 */
 export const getActiveProvider = (): LlmProvider | undefined => {
   const { providers, activeProviderId } = useSettings.getState()
@@ -351,6 +384,7 @@ export const useSettings = create<Settings>(() => ({
   searchSettings: initialSearchSettings(),
   activePromptMode: initialPromptMode(),
   customPrompts: initialCustomPrompts(),
+  promptSnippets: initialSnippets(),
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
   // 没存过时默认显示；只有明确存过 'false' 才关
   statusBarVisible: read(KEYS.statusBarVisible) !== 'false',
@@ -523,8 +557,45 @@ export const setCustomPrompt = (mode: PromptMode, text: string) => {
 export const resetCustomPrompt = (mode: PromptMode) =>
   setCustomPrompt(mode, DEFAULT_PROMPTS[mode])
 
-export const setSiderCollapsed = (siderCollapsed: boolean) => {
-  write(KEYS.siderCollapsed, String(siderCollapsed))
+/** 写入片段列表并落盘；所有片段操作共用这一条写入路径，避免各处写法不一致 */
+const writeSnippets = (promptSnippets: PromptSnippet[]) => {
+  write(KEYS.promptSnippets, JSON.stringify(promptSnippets))
+  useSettings.setState({ promptSnippets })
+}
+
+/** 开关某条片段。 */
+export const toggleSnippet = (id: string, enabled: boolean) =>
+  writeSnippets(
+    useSettings.getState().promptSnippets.map((item) =>
+      item.id === id ? { ...item, enabled } : item
+    )
+  )
+
+/** 新增一条片段（默认开启：用户刚写完就想看到效果）。返回新片段的 id。 */
+export const addSnippet = (name: string, content: string) => {
+  const id = createId()
+  writeSnippets([...useSettings.getState().promptSnippets, { id, name, content, enabled: true }])
+  return id
+}
+
+/** 修改片段的名称与内容；enabled 不变，避免编辑时把开关状态带跑。 */
+export const updateSnippet = (id: string, name: string, content: string) =>
+  writeSnippets(
+    useSettings.getState().promptSnippets.map((item) =>
+      item.id === id ? { ...item, name, content } : item
+    )
+  )
+
+export const removeSnippet = (id: string) =>
+  writeSnippets(useSettings.getState().promptSnippets.filter((item) => item.id !== id))
+
+/** 恢复内置片段：保留用户自建的那些，只把预置项补回来/重置 */
+export const restoreDefaultSnippets = () => {
+  const custom = useSettings.getState().promptSnippets.filter((item) => item.id !== DEFAULT_SNIPPET_ID)
+  writeSnippets([...createDefaultSnippets(), ...custom])
+}
+
+export const setSiderCollapsed = (siderCollapsed: boolean) => {  write(KEYS.siderCollapsed, String(siderCollapsed))
   useSettings.setState({ siderCollapsed })
 }
 

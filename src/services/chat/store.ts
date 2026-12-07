@@ -2159,6 +2159,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           card,
           mode: promptSettings.activePromptMode,
           custom: promptSettings.customPrompts,
+          snippets: promptSettings.promptSnippets,
         })
         const providerMessages = toProviderMessages(messages)
         /**
