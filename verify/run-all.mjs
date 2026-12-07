@@ -156,6 +156,7 @@ const SUITES = [
   { name: 'options', module: 'options-verify', fn: 'runOptionsVerify', desc: '行动选项解析' },
   { name: 'image', module: 'image-verify', fn: 'runImageVerify', desc: '识图多模态链路' },
   { name: 'snippets', module: 'snippets-verify', fn: 'runSnippetsVerify', desc: '提示词片段' },
+  { name: 'title', module: 'title-verify', fn: 'runTitleVerify', desc: '会话标题生成' },
   { name: 'e2e', module: 'e2e-verify', fn: 'runE2eVerify', desc: '请求组装' },
   { name: 'llm', module: 'llm-verify', fn: 'runLlmVerify', desc: 'provider 抽象层' },
   { name: 'abort', module: 'abort-verify', fn: 'runAbortVerify', desc: 'abort 传播' },

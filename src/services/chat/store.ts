@@ -38,6 +38,11 @@ import {
   prepareDraftMessage,
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
+import {
+  generateTitle,
+  isPlaceholderTitle,
+  TITLE_MODEL,
+} from './titleGen.js'
 import { cacheStoryCard, getCachedStoryCard, loadStoryCardIntoCache } from '../story/cache.js'
 import { buildSystemPrompt } from '../story/prompt.js'
 import { buildRequestMessages } from '../story/requestLayout.js'
@@ -151,6 +156,77 @@ const serverTools = (
 
 /** 允许自动补标题的请求；手动重命名后取消本轮标题写入，包含主动清空标题的情况。 */
 const titleRequests = new Set<AbortController>()
+
+/**
+ * 用户手动改过名的会话。
+ *
+ * 自动标题只在首轮跑一次，且这里再加一道保护：
+ * 万一请求慢、用户在标题回来之前就手动改名了，
+ * 回来时也不能覆盖掉他写的东西。
+ */
+const manuallyNamed = new Set<string>()
+
+/** 正在生成标题的会话，避免并发发两次（比如快速连发两条） */
+const titleGenerating = new Set<string>()
+
+/**
+ * 已经为哪些会话发起过标题生成。
+ *
+ * 不能只靠「标题是否为空」判断首轮：标题是异步拿的，
+ * 用户很可能在它回来之前就发了第二条消息——那时 session.title 还是空，
+ * 会被误判成「首轮」，于是又发一次请求。
+ * 这个集合只增不减，保证每个会话最多尝试一次。
+ */
+const titleAttempted = new Set<string>()
+
+/**
+ * 首轮对话后异步生成会话标题。
+ *
+ * 三条硬规则：
+ * 1. **不 await**：调用方 fire-and-forget，主对话流不受影响；
+ * 2. 每个会话最多尝试一次（titleAttempted 守这个）；
+ * 3. 失败一律降级成原文截断，界面绝不出现空标题或报错。
+ */
+const maybeGenerateTitle = async (sessionId: string, firstInput: string) => {
+  const session = getSession(sessionId)
+  if (!session || !isPlaceholderTitle(session.title)) {
+    return
+  }
+  // 已经试过就不再试：异步期间用户可能又发了一条，那时标题还空着
+  if (
+    titleAttempted.has(sessionId) ||
+    manuallyNamed.has(sessionId) ||
+    titleGenerating.has(sessionId)
+  ) {
+    return
+  }
+  const provider = getActiveProvider()
+  const input = firstInput.trim()
+  if (!provider || !input) {
+    return
+  }
+  titleAttempted.add(sessionId)
+  titleGenerating.add(sessionId)
+  try {
+    const title = await generateTitle({
+      input,
+      baseUrl: provider.baseUrl,
+      apiKey: provider.apiKey,
+      // 固定用快模型：标题不该花思考的钱，也不该等推理
+      model: TITLE_MODEL,
+    })
+    // 回来时再判一次：这期间用户可能已经手动改名、或会话已被删
+    if (manuallyNamed.has(sessionId) || !getSession(sessionId)) {
+      return
+    }
+    updateSession(sessionId, (current) =>
+      isPlaceholderTitle(current.title) ? { ...current, title } : current
+    )
+    persist(sessionId)
+  } finally {
+    titleGenerating.delete(sessionId)
+  }
+}
 
 type ChatState = {
   ready: boolean
@@ -649,6 +725,11 @@ export const renameSession = (id: string, title: string) => {
   if (controller) {
     titleRequests.delete(controller)
   }
+  /**
+   * 用户手动改名后，就不要再让自动标题覆盖它。
+   * 用标记而不是比对文本：用户可能恰好改成和自动生成一样的名字。
+   */
+  manuallyNamed.add(id)
   if (getSession(id)) {
     updateSession(id, (session) => ({ ...session, title }))
     persist(id)
@@ -678,6 +759,10 @@ const removeSessionData = async (id: string): Promise<boolean> => {
   }
   const epoch = historyEpoch
   deletingSessions.add(id)
+  // 会话没了，这些按会话记的标记也该清掉，否则同名 id 复用时会被误判
+  manuallyNamed.delete(id)
+  titleAttempted.delete(id)
+  titleGenerating.delete(id)
   try {
     getStreamController(id)?.abort()
     // 等本会话的流收尾，避免删除之后又被收尾保存写回来。
@@ -848,6 +933,8 @@ export const sendMessage = (targetSessionId: string | null) => {
     // 搜索开关在「按下发送」这一刻取值：之后玩家再切开关不该影响已在飞的请求
     search: reply.search,
   })
+  // 首轮才生成标题；关键的是这里**不 await**，主对话的流式输出不受影响
+  void maybeGenerateTitle(sessionId, text)
   return true
 }
 
