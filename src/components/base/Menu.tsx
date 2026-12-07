@@ -16,12 +16,30 @@ export type MenuOption = {
 export const Menu = ({
   options,
   children,
+  onOpenChange,
 }: {
   options: MenuOption[]
   children: (props: { open: boolean; toggle: () => void }) => ReactNode
+  /**
+   * 菜单开合的通知。
+   *
+   * 调用方需要它来做「菜单打开时锁住触发区域」这类事：
+   * 触发元素若是 hover 才显示，鼠标移向菜单时它会消失，
+   * 锚点尺寸归零，fixed 浮层就会甩到视口左上角。
+   */
+  onOpenChange?: (open: boolean) => void
 }) => {
   const [open, setOpen] = useState(false)
-  const close = () => setOpen(false)
+  const close = () => {
+    setOpen(false)
+    onOpenChange?.(false)
+  }
+  const toggle = () => {
+    setOpen((value) => {
+      onOpenChange?.(!value)
+      return !value
+    })
+  }
   // 左侧对齐并再左移 5px，让菜单文字与触发元素图标对齐
   const { anchorRef, floatingRef, position } = useAnchoredPosition<HTMLSpanElement, HTMLDivElement>(
     open,
@@ -32,7 +50,7 @@ export const Menu = ({
   return (
     <>
       <span ref={anchorRef} className={styles.anchor}>
-        {children({ open, toggle: () => setOpen((value) => !value) })}
+        {children({ open, toggle })}
       </span>
       {open
         ? createPortal(
@@ -48,7 +66,7 @@ export const Menu = ({
                   role="menuitem"
                   className={clsx(styles.option, option.danger && styles.danger)}
                   onClick={() => {
-                    setOpen(false)
+                    close()
                     option.onSelect()
                   }}
                 >

@@ -129,6 +129,17 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
       return
     }
     const rect = anchor.getBoundingClientRect()
+    /**
+     * 锚点被隐藏时 rect 全为 0，此时按它定位会让浮层落到视口左上角——
+     * 看起来就是「菜单飘走了」。典型场景：触发元素靠 :hover 显示，
+     * 点开菜单后鼠标移开、元素又变回 display:none。
+     *
+     * 遇到这种情况保持上一次的位置（position 为 null 时就是先不显示），
+     * 等锚点重新有尺寸再摆——比把菜单甩到左上角好得多。
+     */
+    if (rect.width === 0 && rect.height === 0) {
+      return
+    }
     const spaceAbove = rect.top - offset - VIEWPORT_PADDING
     const spaceBelow = window.innerHeight - rect.bottom - offset - VIEWPORT_PADDING
 

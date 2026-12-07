@@ -45,6 +45,21 @@
   margin-left: 4px;
 }
 
+/*
+ * 菜单打开时，操作区必须保持可见。
+ *
+ * 否则会出现「菜单飘到左上角」：`.action` 默认 display:none，靠 :hover 才显示；
+ * 点开菜单后鼠标移向菜单、移出这一行，.action 又变回 display:none ——
+ * 锚点元素尺寸归零，fixed 定位的菜单就落到了视口原点。
+ *
+ * 菜单是 portal 到 body 的，`:has` 抓不到它，所以这里改用组件状态：
+ * 菜单打开时给行加 .menuOpen，由它锁住 .action 的显示。
+ */
+.item.menuOpen .action,
+.action:focus-within {
+  display: flex;
+}
+
 .renameInput {
   box-sizing: border-box;
   width: 100%;
