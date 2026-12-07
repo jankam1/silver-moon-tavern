@@ -129,6 +129,19 @@ export type Session = {
    * 只存引用与版本，卡片本体在 storyCards 表里，改卡片不会改写已有会话。
    */
   story?: StoryBinding
+  /**
+   * 会话级滚动摘要（普通聊天 / 小说写作模式用）。
+   *
+   * 为什么需要它：故事卡有 card.state.memory 可以存摘要，
+   * 但普通聊天没有卡——这导致小说写作长线跑下来完全没有压缩，
+   * 只能靠 1M 上下文硬扛。这里给会话自己留一份。
+   *
+   * 与故事卡摘要的相同点：都**注入本轮 user 后缀**、都不进 System。
+   * 摘要每压一次就变，放进 System 会让整段历史前缀缓存失效。
+   */
+  memorySummary?: string[]
+  /** 从摘要里抽出的「不可推翻的事实」，与 memorySummary 配套 */
+  memoryFacts?: string[]
 }
 
 /** 会话列表元数据；消息只在打开会话时加载。 */

@@ -1344,9 +1344,13 @@ const noteCacheUsage = (
  * 静默地把被挤出上下文的那段历史压成摘要。
  *
  * 触发条件同时满足才跑：
- *   1. 绑定了故事卡（普通聊天没有 memory 可写）；
- *   2. 历史轮数超过 KEEP_ROUNDS，确有内容被挤出；
- *   3. 挤出的部分比上次压缩时更多（否则就是重复压同一段）。
+ *   1. 历史轮数超过 KEEP_ROUNDS，确有内容被挤出；
+ *   2. 挤出的部分比上次压缩时更多（否则就是重复压同一段）。
+ *
+ * 摘要写到哪，取决于有没有绑故事卡：
+ * - 有卡 → 卡的 state.memory（跑团那套）；
+ * - 无卡 → 会话自己的 memorySummary（普通聊天 / 小说写作）。
+ *   后者是后加的：之前无卡会话完全不压缩，长篇写作只能靠 1M 上下文硬扛。
  *
  * 全程不抛错、不 await 在关键路径上：调用方 fire-and-forget。
  * 失败就当作这轮没压，下一轮再试。
@@ -1354,7 +1358,7 @@ const noteCacheUsage = (
 const compactHistory = async (
   sessionId: string,
   history: Message[],
-  card: StoryCard
+  card: StoryCard | undefined
 ): Promise<void> => {
   const split = splitHistory(history, KEEP_ROUNDS)
   if (split.head.length === 0) {
@@ -1380,29 +1384,44 @@ const compactHistory = async (
   if (!result.summary) {
     return
   }
-  // 压缩期间玩家可能已经切走或改了卡：以当前库里的卡为准，别覆盖别人的改动
-  const latest = getCachedStoryCard(card.id) ?? card
-  const memory = latest.state.memory
-  const nextCard: StoryCard = {
-    ...latest,
-    state: {
-      ...latest.state,
-      memory: {
-        ...memory,
-        summary: mergeSummary(memory.summary, result.summary),
-        facts: extractFacts(result.summary, memory.facts),
+
+  // 有故事卡：写卡片（原有路径）
+  if (card) {
+    // 压缩期间玩家可能已经切走或改了卡：以当前库里的卡为准，别覆盖别人的改动
+    const latest = getCachedStoryCard(card.id) ?? card
+    const memory = latest.state.memory
+    const nextCard: StoryCard = {
+      ...latest,
+      state: {
+        ...latest.state,
+        memory: {
+          ...memory,
+          summary: mergeSummary(memory.summary, result.summary),
+          facts: extractFacts(result.summary, memory.facts),
+        },
       },
-    },
+    }
+    compressedRounds.set(sessionId, split.head.length)
+    try {
+      await saveStoryCard(await db.openChatDB(), nextCard)
+      invalidateStoryCard(nextCard.id)
+      cacheStoryCard(nextCard)
+    } catch (error) {
+      // 摘要没写进库不影响这一轮：下次还会再压一次
+      db.reportStorageError('save memory summary')(error)
+    }
+    return
   }
+
+  // 无故事卡：写会话级字段
+  const summaryText = result.summary
   compressedRounds.set(sessionId, split.head.length)
-  try {
-    await saveStoryCard(await db.openChatDB(), nextCard)
-    invalidateStoryCard(nextCard.id)
-    cacheStoryCard(nextCard)
-  } catch (error) {
-    // 摘要没写进库不影响这一轮：下次还会再压一次
-    db.reportStorageError('save memory summary')(error)
-  }
+  updateSession(sessionId, (session) => ({
+    ...session,
+    memorySummary: mergeSummary(session.memorySummary ?? [], summaryText),
+    memoryFacts: extractFacts(summaryText, session.memoryFacts ?? []),
+  }))
+  persist(sessionId)
 }
 
 /**
@@ -2195,6 +2214,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           readUrlEnabled: useSettings.getState().readUrlEnabled,
         })
         // 具体规则集中在 buildRequestMessages，这里不重复一遍。
+        const liveSession = getSession(sessionId)
         const messages = buildRequestMessages({          history: prepared.history,
           question: prepared.question,
           card,
@@ -2202,6 +2222,13 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           thinking: plan.thinking,
           env: baseReminder,
           trigger: notices,
+          // 会话级摘要：只有无故事卡时才会有内容，有卡时摘要来自 card.state.memory
+          sessionMemory: card
+            ? undefined
+            : {
+                summary: liveSession?.memorySummary ?? [],
+                facts: liveSession?.memoryFacts ?? [],
+              },
           // 搜索结果只在这一次组装里用；不写进 question，也就不进历史
           searchResults,
           // 把 mode 也传下去：组装层据此兜底拦截——
@@ -2449,19 +2476,20 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             db.reportStorageError('apply story marks')(error)
             stateApplyFails.set(sessionId, true)
           }
-          // 长线记忆压缩：静默、不等、不阻塞。
-          //
-          // 这里用 void 而不是 await —— 压缩要额外调一次模型（几百毫秒到几秒），
-          // await 会让「生成结束」到「玩家能继续输入」之间多一段等待。
-          // 它只是优化，晚一点完成完全没关系。
-          if (card) {
-            void compactHistory(sessionId, getSession(sessionId)?.messages ?? [], card).catch(
-              () => {
-                // compactHistory 内部已经吞掉主要失败；这里兜底防止未处理的 rejection
-              }
-            )
-          }
         }
+        // 长线记忆压缩：静默、不等、不阻塞。
+        //
+        // 这里用 void 而不是 await —— 压缩要额外调一次模型（几百毫秒到几秒），
+        // await 会让「生成结束」到「玩家能继续输入」之间多一段等待。
+        // 它只是优化，晚一点完成完全没关系。
+        //
+        // **有无故事卡都跑**：跑团写卡片，普通聊天/小说写会话级字段。
+        // 注意这段必须在 if (card) 之外——放在里面就永远不会为普通聊天压缩。
+        void compactHistory(sessionId, getSession(sessionId)?.messages ?? [], card).catch(
+          () => {
+            // compactHistory 内部已经吞掉主要失败；这里兜底防止未处理的 rejection
+          }
+        )
         break
       } catch (error) {
         if (controller.signal.aborted) {

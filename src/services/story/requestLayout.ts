@@ -261,23 +261,54 @@ export const composeUserTurn = (playerInput: string, parts: DynamicParts): strin
  *
  * 例外是搜索：普通聊天也要能用搜索，所以带搜索结果时一定包壳。
  */
+/**
+ * 会话级长期记忆块（普通聊天 / 小说写作）。
+ *
+ * 与故事卡的 memoryBlock 是同一套语义：facts 在前（不可推翻），摘要在后。
+ * 分开一个函数是因为数据来源不同——这里读的是会话自己的字段。
+ */
+const sessionMemoryBlock = (summary: string[], facts: string[]): string => {
+  const parts: string[] = []
+  if (facts.length > 0) {
+    parts.push(['已确立的事实（不可推翻）：', ...facts.map((fact) => `- ${fact}`)].join('\n'))
+  }
+  if (summary.length > 0) {
+    parts.push(['最近发生的事：', ...summary.map((item) => `- ${item}`)].join('\n'))
+  }
+  return parts.join('\n\n')
+}
+
 export const composeTurn = (
   card: StoryCard | undefined,
   playerInput: string,
   trigger?: string,
   env?: string,
-  searchResults?: SearchResult[]
+  searchResults?: SearchResult[],
+  /**
+   * 会话级摘要（无故事卡时用）。
+   *
+   * 普通聊天/小说写作没有卡片，也就没有 card.state.memory，
+   * 长线跑下来完全没有压缩。这两个参数补上那条路。
+   */
+  sessionMemory?: { summary: string[]; facts: string[] }
 ): string => {
   const input = playerInput.trim()
   const hasSearch = (searchResults?.length ?? 0) > 0
   if (!card) {
-    // 普通聊天：没有卡片就没有世界观与状态，只需要搜索块 + 玩家输入
-    if (!hasSearch) {
+    const memory = sessionMemoryBlock(sessionMemory?.summary ?? [], sessionMemory?.facts ?? [])
+    // 普通聊天：没有卡片就没有世界观与状态，只需要记忆块 + 搜索块 + 玩家输入
+    if (!hasSearch && !memory) {
       return input
     }
-    const blocks = [
-      wrap(TAG.searchResults, `${buildSearchBlock(searchResults)}\n\n以上是刚刚联网检索到的资料。回答时优先依据这些资料；资料与你的记忆冲突时以资料为准，并在正文里说明信息来自检索。`),
-    ]
+    const blocks: string[] = []
+    if (memory) {
+      blocks.push(wrap(TAG.memory, memory))
+    }
+    if (hasSearch) {
+      blocks.push(
+        wrap(TAG.searchResults, `${buildSearchBlock(searchResults)}\n\n以上是刚刚联网检索到的资料。回答时优先依据这些资料；资料与你的记忆冲突时以资料为准，并在正文里说明信息来自检索。`)
+      )
+    }
     const trimmed = input ? wrap(TAG.playerInput, input) : ''
     if (trimmed) {
       blocks.push(trimmed)
@@ -338,6 +369,7 @@ export const buildRequestMessages = ({
   searchResults,
   searchMode,
   hasTools,
+  sessionMemory,
 }: {
   history: Message[]
   question: UserMessage
@@ -350,6 +382,13 @@ export const buildRequestMessages = ({
   trigger?: string
   /** 只保留最近这么多轮原文 */
   keepRounds?: number
+  /**
+   * 会话级摘要（无故事卡时用）。
+   *
+   * 只在没有 card 时生效：有卡时摘要来自 card.state.memory，
+   * 两条来源同时注入会让模型看到两份互相矛盾的记忆。
+   */
+  sessionMemory?: { summary: string[]; facts: string[] }
   /**
    * 续写时上次提交的完整正文。给了就用它，不再重新组装——
    * 续写要求两次提交的对话前缀完全一致。
@@ -388,7 +427,7 @@ export const buildRequestMessages = ({
   const questionText =
     prefix !== undefined
       ? (composedText ?? prefix.latestReminder ?? playerInput)
-      : composeTurn(card, playerInput, trigger, env, results)
+      : composeTurn(card, playerInput, trigger, env, results, sessionMemory)
   return toRequestMessages(
     history,
     question,

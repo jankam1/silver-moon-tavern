@@ -1,5 +1,8 @@
 // 迁自 src/services/story/memory-verify.ts（原本在 src 下，为保持源码目录干净移到这里）
 import type { AssistantMessage, UserMessage } from '../../src/services/chat/types.js'
+import { composeTurn } from '../../src/services/story/requestLayout.js'
+import { createStoryCard } from '../../src/services/story/defaults.js'
+import type { StoryCard } from '../../src/services/story/types.js'
 import {
   buildCompressInput,
   buildCompressPrompt,
@@ -148,6 +151,74 @@ export const runMemoryVerify = async (): Promise<CheckResult[]> => {
   check('事实：没有事实行时原样返回', noFacts.join(',') === 'a')
   const sameLine = extractFacts('事实：重复\n事实：重复', [])
   check('事实：同一批内去重', sameLine.length === 1, JSON.stringify(sameLine))
+
+  // ---------- 会话级摘要（普通聊天 / 小说写作）----------
+  //
+  // 故事卡有 card.state.memory 可以存摘要，普通聊天没有卡 ——
+  // 之前那条路完全不压缩，长篇写作只能靠上下文上限硬扛。
+  // 这里验证「无卡时也能把摘要注入到本轮 user 后缀」。
+  const plainUser: UserMessage = {
+    id: 'u1',
+    role: 'user',
+    content: '继续写下一段',
+    files: [],
+    createdAt: 0,
+  }
+
+  const withSessionMemory = composeTurn(undefined, '继续写下一段', undefined, undefined, undefined, {
+    summary: ['主角在雨夜抵达客栈'],
+    facts: ['客栈老板姓陈'],
+  })
+  check('会话摘要：无卡时也注入 <memory>', withSessionMemory.includes('<memory>'), withSessionMemory)
+  check('会话摘要：包含事实', withSessionMemory.includes('客栈老板姓陈'))
+  check('会话摘要：包含摘要条目', withSessionMemory.includes('主角在雨夜抵达客栈'))
+  check('会话摘要：包住玩家输入', withSessionMemory.includes('<player_input>'))
+
+  const noMemory = composeTurn(undefined, '继续写下一段', undefined, undefined, undefined, {
+    summary: [],
+    facts: [],
+  })
+  check('会话摘要：空记忆时退回纯文本', noMemory === '继续写下一段', JSON.stringify(noMemory))
+
+  const undefinedMemory = composeTurn(undefined, '继续写下一段')
+  check('会话摘要：不传时退回纯文本', undefinedMemory === '继续写下一段', JSON.stringify(undefinedMemory))
+
+  // 与搜索块共存
+  const withBoth = composeTurn(
+    undefined,
+    '查一下资料',
+    undefined,
+    undefined,
+    [{ title: 'T', url: 'https://t.test', snippet: 's' }],
+    { summary: ['之前聊过天气'], facts: [] }
+  )
+  check('会话摘要：与搜索块同时存在', withBoth.includes('<memory>') && withBoth.includes('<search_results>'))
+  check(
+    '会话摘要：记忆块在搜索块之前',
+    withBoth.indexOf('<memory>') < withBoth.indexOf('<search_results>'),
+    ''
+  )
+
+  // 有故事卡时，sessionMemory 不应生效（避免两份互相矛盾的记忆）
+  const card: StoryCard = createStoryCard('会话摘要测试')
+  const withCard = composeTurn(card, '我推开门', undefined, undefined, undefined, {
+    summary: ['会话级摘要不应出现'],
+    facts: [],
+  })
+  check('会话摘要：绑卡时忽略会话级摘要', !withCard.includes('会话级摘要不应出现'), withCard.slice(0, 80))
+
+  // 只读校验：composeTurn 不修改传入的 history / question
+  check('会话摘要：组装是纯函数（同一输入两次结果一致）', (() => {
+    const a = composeTurn(undefined, plainUser.content, undefined, undefined, undefined, {
+      summary: ['x'],
+      facts: ['y'],
+    })
+    const b = composeTurn(undefined, plainUser.content, undefined, undefined, undefined, {
+      summary: ['x'],
+      facts: ['y'],
+    })
+    return a === b
+  })())
 
   return results
 }
