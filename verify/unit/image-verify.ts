@@ -52,12 +52,8 @@ const imageFile = (id: string) => ({
   mimeType: 'image/png',
 })
 
-/** 造一个最小的 Blob；node 里 FileReader 需要 fake 环境，这里只测拒绝分支 */
-const tinyBlob = (type: string, size: number) => ({
-  type,
-  size,
-  slice: () => ({} as Blob),
-}) as Blob
+/** 造一个最小的 Blob；node 里没有 canvas/Image，失败分支才是我们要验的 */
+const tinyBlob = (type: string, size: number) => new Blob([new Uint8Array(size)], { type })
 
 export const runImageVerify = async (): Promise<CheckResult[]> => {
   results.length = 0
@@ -82,17 +78,25 @@ export const runImageVerify = async (): Promise<CheckResult[]> => {
   })())
 
   // ---------- 2. 图片格式过滤 ----------
+  const reason = async (blob: Blob, mime: string) => {
+    const result = await toImagePart(blob, mime)
+    return result.ok ? 'ok' : result.reason
+  }
   check(
-    '格式：不支持的 MIME 被拒绝',
-    (await toImagePart(tinyBlob('image/svg+xml', 100), 'image/svg+xml')) === null
+    '格式：不支持的 MIME 给出原因',
+    (await reason(tinyBlob('image/svg+xml', 100), 'image/svg+xml')) === 'unsupported'
   )
+  check('格式：空文件算读不出来', (await reason(tinyBlob('image/png', 0), 'image/png')) === 'unreadable')
   check(
-    '格式：空文件被拒绝',
-    (await toImagePart(tinyBlob('image/png', 0), 'image/png')) === null
+    '格式：超大文件给出 too-large',
+    ['too-large', 'unreadable'].includes(
+      await reason(tinyBlob('image/png', 10 * 1024 * 1024), 'image/png')
+    )
   )
+  // HEIC 进转码分支：node 里没有 Image/canvas，转不出来应当报 unsupported 而不是崩溃
   check(
-    '格式：超大文件被拒绝',
-    (await toImagePart(tinyBlob('image/png', 10 * 1024 * 1024), 'image/png')) === null
+    '格式：HEIC 走转码分支，失败时报 unsupported',
+    (await reason(tinyBlob('image/heic', 2048), 'image/heic')) === 'unsupported'
   )
 
   // ---------- 3. 历史只留占位 ----------

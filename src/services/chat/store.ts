@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
-import type { ChatModel, CreateMessageRequest, MessageParam } from '../api/types.js'
+import type { ChatModel, CreateMessageRequest, MessageParam, UserContentBlockParam } from '../api/types.js'
 import type { LlmContentPart } from '../llm/types.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import {
@@ -1689,12 +1689,11 @@ const toProviderMessages = (
 /**
  * 把本轮提问里的图片读成 Base64 块。
  *
- * 只处理 **isImage 且本地有原件** 的附件：
- * - 导入的历史附件可能没有原件，读不到就跳过（不报错，那一轮退化成纯文本）；
- * - 转不出来的格式（svg / heic / 过大）同样跳过。
- *
- * 读失败一律静默跳过而不是抛：图片读不到不该让整轮请求失败，
- * 玩家至少还能得到文字回复。
+ * 只处理 **isImage** 的附件。失败不再静默吞掉——三种原因分别提示，
+ * 否则玩家只会看到模型说「我没收到图片」，完全不知道该改什么：
+ * - unsupported：浏览器解不了这个格式（Chrome + HEIC 是典型）；
+ * - too-large：压缩后仍超过体积上限；
+ * - unreadable：本地原件读不出来（导入的历史附件常见）。
  */
 const loadQuestionImages = async (
   question: UserMessage,
@@ -1705,6 +1704,7 @@ const loadQuestionImages = async (
     return []
   }
   const parts: ImagePart[] = []
+  const failures = new Set<'unsupported' | 'too-large' | 'unreadable'>()
   for (const file of targets) {
     if (signal.aborted) {
       break
@@ -1712,17 +1712,50 @@ const loadQuestionImages = async (
     try {
       const blob = await db.loadFile(file.id)
       if (!blob) {
+        failures.add('unreadable')
         continue
       }
-      const part = await toImagePart(blob, file.mimeType)
-      if (part) {
-        parts.push(part)
+      const result = await toImagePart(blob, file.mimeType)
+      if (result.ok) {
+        parts.push(result.part)
+      } else {
+        failures.add(result.reason)
+        searchDebug('图片未能发送', { name: file.name, reason: result.reason })
       }
     } catch {
-      // 读取失败：跳过这张图，其余照常
+      failures.add('unreadable')
     }
   }
+  // 有图失败就明确告诉玩家，别让模型那边独自背锅
+  if (failures.size > 0) {
+    const reason = failures.has('unsupported')
+      ? 'imageUnsupported'
+      : failures.has('too-large')
+        ? 'imageTooLarge'
+        : 'imageUnreadable'
+    showToast({ key: reason, type: 'error' })
+  }
   return parts
+}
+
+/**
+ * 把统一的 image_url 块转成 Anthropic 协议的 base64 image 块。
+ *
+ * data URL 形如 `data:image/png;base64,iVBORw0...`：
+ * media_type 取分号前那段，data 取逗号后那段（**不带前缀**，
+ * 带上去服务端会解码失败）。
+ */
+const toBase64ImageBlock = (image: ImagePart): UserContentBlockParam[] => {
+  const match = /^data:([^;]+);base64,(.+)$/.exec(image.image_url.url)
+  if (!match) {
+    return []
+  }
+  return [
+    {
+      type: 'image',
+      source: { type: 'base64', media_type: match[1], data: match[2] },
+    },
+  ]
 }
 
 /**
@@ -2144,6 +2177,27 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             lastUser.content = buildUserContent(text, images) as LlmContentPart[]
           }
           searchDebug('本轮附图', { count: images.length })
+        }
+        /**
+         * fallback 分支（没有 provider 时走 streamMessage）用的是会话层的
+         * `messages`，不是 providerMessages。之前只把图片挂到 providerMessages，
+         * 结果走 fallback 时图片被完全丢弃——模型收到的永远只有文字。
+         *
+         * 两条协议的块格式不同：
+         * - OpenAI：{ type:'image_url', image_url:{ url } }
+         * - Anthropic：{ type:'image', source:{ type:'base64', media_type, data } }
+         * 这里按 Anthropic 的格式构造，只给 fallback 用。
+         */
+        if (images.length > 0) {
+          const lastMessage = [...messages].reverse().find((item) => item.role === 'user')
+          const blocks = images.flatMap((image) => toBase64ImageBlock(image))
+          if (lastMessage && blocks.length > 0) {
+            const text = typeof lastMessage.content === 'string' ? lastMessage.content : ''
+            lastMessage.content = [
+              ...(text.trim() ? [{ type: 'text' as const, text }] : []),
+              ...blocks,
+            ]
+          }
         }
         const requestTools = serverTools(plan.declareWebSearch, plan.declareReadUrl)
         /**
