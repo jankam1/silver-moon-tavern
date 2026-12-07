@@ -34,7 +34,24 @@ export type LlmProvider = {
 }
 
 /**
+ * 多模态内容块。
+ *
+ * 只有 OpenAI 兼容协议支持这条路：`image_url` 可以是 Base64 data URL，
+ * 也可以是公网图片链接。anthropic 兼容协议用的是 image block + file_id
+ * 或 base64 source，字段名不同，由各自的客户端负责翻译。
+ */
+export type LlmContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
+/**
  * 对话中的一条消息；role 只保留三种，system 走 ChatRequest.system。
+ *
+ * content 允许两种形态：
+ * - 字符串：纯文本，历史消息与不支持多模态的请求都走这条；
+ * - 数组：带图片的本轮提问。**只有最后一条 user 可能带图片**，
+ *   历史里一律是纯文本 + `[用户发送了一张图片]` 占位，
+ *   否则前缀缓存每轮都会被图片字节打乱。
  *
  * reasoning 字段的用途要分清：
  * - 请求带 tools 时，历史 assistant 的 reasoning **必须**回传，否则工具调用
@@ -46,7 +63,7 @@ export type LlmProvider = {
  */
 export type LlmMessage = {
   role: 'user' | 'assistant' | 'system'
-  content: string
+  content: string | LlmContentPart[]
   /** 仅 OpenAI 协议的 assistant 消息使用；对应 reasoning_content */
   reasoning?: string
 }

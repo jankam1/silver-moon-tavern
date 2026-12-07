@@ -3,6 +3,7 @@ import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
 import type { ChatModel, CreateMessageRequest, MessageParam } from '../api/types.js'
+import type { LlmContentPart } from '../llm/types.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import {
   cancelUpload,
@@ -18,6 +19,7 @@ import {
   type SearchResult,
 } from '../search/providers.js'
 import { extractTag, searchDebug } from '../search/debug.js'
+import { buildUserContent, toImagePart, type ImagePart } from './imageInput.js'
 import { planRequest } from './requestPlan.js'
 import { showToast } from '../../components/base/toastState.js'
 import {
@@ -1637,8 +1639,9 @@ export const createStorySession = (cardId: string): string | null => {
  */
 const toProviderMessages = (
   messages: MessageParam[]
-): { role: 'user' | 'assistant'; content: string; reasoning?: string }[] => {
-  const out: { role: 'user' | 'assistant'; content: string; reasoning?: string }[] = []
+): { role: 'user' | 'assistant'; content: string | LlmContentPart[]; reasoning?: string }[] => {
+  const out: { role: 'user' | 'assistant'; content: string | LlmContentPart[]; reasoning?: string }[] =
+    []
   for (const message of messages) {
     // latest_reminder 是 Anthropic 专有的注入通道。改造后会话层不再产生它，
     // 但旧数据/旧调用方可能还带着，这里仍然并进下一条 user，
@@ -1646,14 +1649,26 @@ const toProviderMessages = (
     if (message.role === 'latest_reminder') {
       const last = out.at(-1)
       if (last?.role === 'user') {
-        last.content = `${last.content}\n\n${message.content}`
+        last.content =
+          typeof last.content === 'string'
+            ? `${last.content}\n\n${message.content}`
+            : last.content
       }
       continue
     }
-    const text =
+    /**
+     * content 可能是字符串，也可能是块数组（本轮带图）。
+     *
+     * **数组必须原样透传**：旧实现把所有消息拍平成字符串，
+     * 图片块被直接丢掉——模型一张图都收不到，识图功能等于不存在。
+     *
+     * 历史消息不会走到这里（组装层对历史只产生纯文本，见 reply.ts），
+     * 所以数组只会出现在本轮提问上，不会破坏前缀缓存。
+     */
+    const content: string | LlmContentPart[] =
       typeof message.content === 'string'
         ? message.content
-        : message.content.map((block) => (block.type === 'text' ? block.text : '')).join('')
+        : (message.content as unknown as LlmContentPart[])
     /**
      * reasoning 只在组装层给过时才透传。
      *
@@ -1664,11 +1679,50 @@ const toProviderMessages = (
     const reasoning = message.role === 'assistant' ? message.reasoning : undefined
     out.push(
       reasoning === undefined
-        ? { role: message.role, content: text }
-        : { role: message.role, content: text, reasoning }
+        ? { role: message.role, content }
+        : { role: message.role, content, reasoning }
     )
   }
   return out
+}
+
+/**
+ * 把本轮提问里的图片读成 Base64 块。
+ *
+ * 只处理 **isImage 且本地有原件** 的附件：
+ * - 导入的历史附件可能没有原件，读不到就跳过（不报错，那一轮退化成纯文本）；
+ * - 转不出来的格式（svg / heic / 过大）同样跳过。
+ *
+ * 读失败一律静默跳过而不是抛：图片读不到不该让整轮请求失败，
+ * 玩家至少还能得到文字回复。
+ */
+const loadQuestionImages = async (
+  question: UserMessage,
+  signal: AbortSignal
+): Promise<ImagePart[]> => {
+  const targets = question.files.filter((file) => file.isImage)
+  if (targets.length === 0 || signal.aborted) {
+    return []
+  }
+  const parts: ImagePart[] = []
+  for (const file of targets) {
+    if (signal.aborted) {
+      break
+    }
+    try {
+      const blob = await db.loadFile(file.id)
+      if (!blob) {
+        continue
+      }
+      const part = await toImagePart(blob, file.mimeType)
+      if (part) {
+        parts.push(part)
+      }
+    } catch {
+      // 读取失败：跳过这张图，其余照常
+    }
+  }
+  return parts
 }
 
 /**
@@ -2074,6 +2128,23 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           custom: promptSettings.customPrompts,
         })
         const providerMessages = toProviderMessages(messages)
+        /**
+         * 本轮图片：转 Base64 后挂到最后一条 user 上。
+         *
+         * 放在这里（组装之后、发请求之前）而不是组装层，是因为读本地原件
+         * 是异步 IO，组装层是纯函数。历史里不放图片块：
+         * 组装层已经对历史只产生纯文本 + `[用户发送了一张图片]` 占位，
+         * 所以下面这句话只会命中本轮提问那一条。
+         */
+        const images = await loadQuestionImages(prepared.question, controller.signal)
+        if (images.length > 0) {
+          const lastUser = [...providerMessages].reverse().find((item) => item.role === 'user')
+          if (lastUser) {
+            const text = typeof lastUser.content === 'string' ? lastUser.content : ''
+            lastUser.content = buildUserContent(text, images) as LlmContentPart[]
+          }
+          searchDebug('本轮附图', { count: images.length })
+        }
         const requestTools = serverTools(plan.declareWebSearch, plan.declareReadUrl)
         /**
          * 把计划里的实际值回写到回复上。
@@ -2120,16 +2191,27 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             )
         // 把「实际发出去的东西」记进调试面板：走 provider 时记 providerMessages，
         // 否则记会话层的 messages（两者字段结构不同，面板里能直接看出走的是哪条路）
+        // 面板只显示文本，块数组在这里转成可读摘要（图片只显示占位，不显示 Base64）
+        const describeContent = (content: string | { type: string }[]): string =>
+          typeof content === 'string'
+            ? content
+            : content
+                .map((block) => {
+                  if (block.type === 'text') {
+                    return (block as { text?: string }).text ?? ''
+                  }
+                  return block.type === 'image_url' ? '[图片]' : `[${block.type}]`
+                })
+                .filter(Boolean)
+                .join('')
         const tracedMessages: { role: string; content: string }[] = provider
-          ? providerMessages.map((message) => ({ role: message.role, content: message.content }))
+          ? providerMessages.map((message) => ({
+              role: message.role,
+              content: describeContent(message.content),
+            }))
           : messages.map((message) => ({
               role: message.role,
-              content:
-                typeof message.content === 'string'
-                  ? message.content
-                  : message.content
-                      .map((block) => (block.type === 'text' ? block.text : `[${block.type}]`))
-                      .join(''),
+              content: describeContent(message.content),
             }))
         trace.request({
           system: systemPrompt,

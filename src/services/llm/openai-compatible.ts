@@ -84,6 +84,7 @@ export const createOpenAiCompatibleClient = (provider: LlmProvider): ChatClient 
            */
           const out: Record<string, unknown> = {
             role: message.role,
+            // content 可能是字符串（历史）或块数组（本轮带图），原样透传
             content: message.content,
           }
           if (message.reasoning !== undefined) {

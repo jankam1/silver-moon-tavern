@@ -201,14 +201,41 @@ const isUsableReply = (message: Message): message is AssistantMessage =>
   !message.blocks.some((block) => block.type === 'text' && block.isTemplate) &&
   getReplyText(message) !== ''
 
-/** 有文件时用内容块数组：先文件后文本，文件按 Files API 的 file_id 引用 */
+/**
+ * 历史里给图片留的文字占位。
+ *
+ * 为什么历史不能带图片块：
+ * - 图片字节很大，每轮都重传会把上下文撑爆；
+ * - 更重要的是**前缀缓存**：Base64 每次编码结果虽然相同，但只要图片变了，
+ *   从那条消息起后面的历史全部失效。历史只留一句占位，前缀才稳。
+ *
+ * 模型看到占位知道「那轮发过图」，但看不到图——这是刻意的取舍：
+ * 多轮追问同一张图时，玩家会重新附图，或者我们后续再加图片引用机制。
+ */
+export const IMAGE_PLACEHOLDER = '[用户发送了一张图片]'
+
+/** 把一条 user 消息的正文与图片占位合成历史用的纯文本 */
+const withImagePlaceholder = ({ content, files }: UserMessage): string => {
+  if (!files.some((file) => file.isImage)) {
+    return content
+  }
+  return content ? `${content}\n\n${IMAGE_PLACEHOLDER}` : IMAGE_PLACEHOLDER
+}
+
+/**
+ * 有文件时用内容块数组：先文件后文本，文件按 Files API 的 file_id 引用。
+ *
+ * 图片一律**不进**块数组：历史里的图片只以占位文本出现（见 withImagePlaceholder），
+ * 本轮的图片由 store 在发请求前把 Base64 块挂到最后一条 user 上。
+ */
 const toUserParam = ({ content, files }: UserMessage): MessageParam => {
-  const blocks = toFileBlocks(files)
+  const blocks = toFileBlocks(files.filter((file) => !file.isImage))
+  const text = withImagePlaceholder({ content, files } as UserMessage)
   return blocks.length === 0
-    ? { role: 'user', content }
+    ? { role: 'user', content: text }
     : {
         role: 'user',
-        content: [...blocks, ...(content ? [{ type: 'text' as const, text: content }] : [])],
+        content: [...blocks, ...(text ? [{ type: 'text' as const, text }] : [])],
       }
 }
 
@@ -355,7 +382,11 @@ export const getContextRounds = (history: Message[]): [UserMessage, AssistantMes
  */
 const toHistoryUserParam = (user: UserMessage, reply: AssistantMessage): MessageParam => {
   const sent = reply.latestReminder
-  return sent ? toUserParam({ ...user, content: sent }) : toUserParam(user)
+  // 快照存的是「当初发出去的正文」。但图片块不进快照（见 toUserParam 的说明），
+  // 所以这里仍用一个含图片附件的 user 来生成占位，再替换正文。
+  return sent
+    ? toUserParam({ ...user, content: sent })
+    : toUserParam(user)
 }
 
 /**

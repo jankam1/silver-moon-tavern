@@ -1,5 +1,5 @@
 import type { MessageParam } from '../api/types.js'
-import type { ChatChunk, ChatClient, ChatRequest, LlmProvider } from './types.js'
+import type { ChatChunk, ChatClient, ChatRequest, LlmContentPart, LlmProvider } from './types.js'
 
 /**
  * Anthropic 兼容端点客户端（POST {baseUrl}/anthropic/v1/messages）。
@@ -50,17 +50,59 @@ async function* readFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<Sse
   }
 }
 
+/**
+ * 把统一的 image_url 块翻译成 anthropic 协议的 image 块。
+ *
+ * 两条协议表达图片的方式不同：
+ * - OpenAI 兼容：`{ type: 'image_url', image_url: { url } }`，URL 可以是 data URL；
+ * - Anthropic 兼容：`{ type: 'image', source: { type: 'base64', media_type, data } }`。
+ *
+ * 不做这层翻译，走 anthropic 的 provider 收到 image_url 会直接 400。
+ */
+const toAnthropicBlock = (block: LlmContentPart): Record<string, unknown> | null => {
+  if (block.type === 'text') {
+    return { type: 'text', text: block.text }
+  }
+  const match = /^data:([^;]+);base64,(.+)$/.exec(block.image_url.url)
+  if (!match) {
+    // 公网链接：anthropic 只认 base64 / file_id，这张图跳过而不是让整轮失败
+    return null
+  }
+  return {
+    type: 'image',
+    source: { type: 'base64', media_type: match[1], data: match[2] },
+  }
+}
+
 export const createAnthropicCompatibleClient = (provider: LlmProvider): ChatClient => ({
   async *chat(req: ChatRequest, signal: AbortSignal): AsyncIterable<ChatChunk> {
     const base = provider.baseUrl.replace(/\/$/, '')
     // req.messages 里的 system 角色在这里没有对应位置，统一并进顶层 system
     const messages: MessageParam[] = req.messages
       .filter((message) => message.role !== 'system')
-      .map((message): MessageParam =>
-        message.role === 'user'
-          ? { role: 'user', content: message.content }
-          : { role: 'assistant', content: [{ type: 'text', text: message.content }] }
-      )
+      .map((message): MessageParam => {
+        if (message.role === 'user') {
+          return {
+            role: 'user',
+            content:
+              typeof message.content === 'string'
+                ? message.content
+                : (message.content
+                    .map(toAnthropicBlock)
+                    .filter((block): block is Record<string, unknown> => block !== null) as
+                    | { type: 'text'; text: string }[]
+                    | []),
+          }
+        }
+        // assistant 恒为纯文本：模型不会自己附图
+        const text =
+          typeof message.content === 'string'
+            ? message.content
+            : message.content
+                .map((block) => (block.type === 'text' ? block.text : ''))
+                .join('')
+        return { role: 'assistant', content: [{ type: 'text', text }] }
+      })
 
     const body: Record<string, unknown> = {
       model: provider.model,

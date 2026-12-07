@@ -154,6 +154,7 @@ const SUITES = [
   { name: 'b2', module: 'b2-verify', fn: 'runB2Verify', desc: '触发器与存档' },
   { name: 'branch', module: 'branch-verify', fn: 'runBranchVerify', desc: '分支到新对话' },
   { name: 'options', module: 'options-verify', fn: 'runOptionsVerify', desc: '行动选项解析' },
+  { name: 'image', module: 'image-verify', fn: 'runImageVerify', desc: '识图多模态链路' },
   { name: 'e2e', module: 'e2e-verify', fn: 'runE2eVerify', desc: '请求组装' },
   { name: 'llm', module: 'llm-verify', fn: 'runLlmVerify', desc: 'provider 抽象层' },
   { name: 'abort', module: 'abort-verify', fn: 'runAbortVerify', desc: 'abort 传播' },
