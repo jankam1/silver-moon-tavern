@@ -17,7 +17,14 @@ body {
   font-family: var(--dsw-font-family);
   font-size: var(--ds-font-size-m);
   color: var(--dsw-alias-label-primary);
-  background-color: var(--dsw-alias-bg-base);
+  /*
+   * 背景透明：动态光晕组件（DynamicBackground）用 z-index: -1 铺在最底层，
+   * 底色由它自己的 background-color 提供。这里若留不透明底色，
+   * 会把 z-index 为负的光晕整个压到 body 背景之下——屏幕只剩一片黑。
+   * （theme.ts 的 syncPageBackground 会把透明色同步到 html 与 theme-color，
+   * 浏览器栏颜色随光晕变化，是预期行为。）
+   */
+  background-color: transparent;
   -webkit-text-size-adjust: none;
   -webkit-tap-highlight-color: transparent;
   font-feature-settings: 'kern';
