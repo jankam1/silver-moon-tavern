@@ -49,13 +49,13 @@
   /*
    * 渐变改为半透明：原来的不透明底色把光晕盖死了。
    * 上段仍保留一点遮蔽，让滚动的内容「淡出」到输入框，
-   * 但遮蔽色本身是半透明的，光晕能透出来。
+   * 但遮蔽色足够淡，光晕的颜色能透出来。
    */
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    rgb(0 0 0 / 40%) 30%,
-    rgb(0 0 0 / 55%) 100%
+    rgb(0 0 0 / 18%) 30%,
+    rgb(0 0 0 / 30%) 100%
   );
 }
 
@@ -63,8 +63,8 @@ body:not([data-ds-dark-theme]) .inputContainer {
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    rgb(255 255 255 / 55%) 30%,
-    rgb(255 255 255 / 75%) 100%
+    rgb(255 255 255 / 40%) 30%,
+    rgb(255 255 255 / 62%) 100%
   );
 }
 
