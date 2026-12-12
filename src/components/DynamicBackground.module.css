@@ -1,0 +1,203 @@
+/*
+ * 动态弥散光晕背景。
+ *
+ * 三层：光团（blur 后的圆）→ 遮罩（压亮度保对比度）→ 页面内容。
+ * 整层固定在视口最底部，不参与布局，也不接收指针事件。
+ */
+
+.root {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  /* 底色兜底：光团之外的地方仍是主题底色，不是纯黑/纯白 */
+  background-color: var(--dsw-alias-bg-base);
+}
+
+/* ---------- 光团层 ---------- */
+
+.aurora {
+  position: absolute;
+  inset: 0;
+  /* 稍微放大，避免光团漂到边缘时露出硬边 */
+  transform: scale(1.15);
+}
+
+.blob {
+  position: absolute;
+  display: block;
+  /* 至少 50vw：够大才不会看成「几个圆点」，而是连成一片的光 */
+  width: 55vw;
+  height: 55vw;
+  min-width: 420px;
+  min-height: 420px;
+  border-radius: 50%;
+  /* blur 是这套效果的核心：没有它只是几个彩色圆，加了才是光团 */
+  filter: blur(100px);
+  opacity: 0.55;
+  will-change: transform, opacity;
+}
+
+/*
+ * 四个光团用不同的色相与轨迹。
+ *
+ * 颜色用静态色而不是主题变量：radial-gradient 里的 var() 在某些浏览器上
+ * 与 blur 组合时会有渲染差异，而这里只有四组固定的色，直接写死更可控。
+ * 深浅主题的差异由遮罩层负责（见 .mask），不必给光团换两套色。
+ */
+.blobA {
+  top: -12%;
+  left: -8%;
+  background: radial-gradient(circle at 40% 40%, rgb(56 132 255 / 85%), transparent 70%);
+  animation: drift-a 28s ease-in-out infinite alternate;
+}
+
+.blobB {
+  top: -18%;
+  right: -14%;
+  background: radial-gradient(circle at 50% 50%, rgb(138 92 255 / 80%), transparent 70%);
+  animation: drift-b 34s ease-in-out infinite alternate;
+}
+
+.blobC {
+  bottom: -22%;
+  left: 8%;
+  background: radial-gradient(circle at 45% 55%, rgb(46 200 214 / 75%), transparent 70%);
+  animation: drift-c 30s ease-in-out infinite alternate;
+}
+
+.blobD {
+  bottom: -16%;
+  right: -6%;
+  background: radial-gradient(circle at 55% 45%, rgb(90 70 220 / 70%), transparent 70%);
+  animation: drift-d 38s ease-in-out infinite alternate;
+}
+
+/* ---------- 漂移关键帧：平移 + 缩放 + 透明度呼吸 ---------- */
+
+@keyframes drift-a {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.5;
+  }
+
+  50% {
+    transform: translate3d(6vw, 5vh, 0) scale(1.12);
+    opacity: 0.62;
+  }
+
+  100% {
+    transform: translate3d(-3vw, 9vh, 0) scale(0.95);
+    opacity: 0.45;
+  }
+}
+
+@keyframes drift-b {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1.05);
+    opacity: 0.45;
+  }
+
+  50% {
+    transform: translate3d(-7vw, 6vh, 0) scale(0.92);
+    opacity: 0.58;
+  }
+
+  100% {
+    transform: translate3d(4vw, 10vh, 0) scale(1.15);
+    opacity: 0.4;
+  }
+}
+
+@keyframes drift-c {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.95);
+    opacity: 0.42;
+  }
+
+  50% {
+    transform: translate3d(8vw, -6vh, 0) scale(1.1);
+    opacity: 0.55;
+  }
+
+  100% {
+    transform: translate3d(-5vw, -9vh, 0) scale(1);
+    opacity: 0.38;
+  }
+}
+
+@keyframes drift-d {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1.1);
+    opacity: 0.4;
+  }
+
+  50% {
+    transform: translate3d(-6vw, -7vh, 0) scale(0.95);
+    opacity: 0.52;
+  }
+
+  100% {
+    transform: translate3d(7vw, -4vh, 0) scale(1.08);
+    opacity: 0.36;
+  }
+}
+
+/* ---------- 可读性遮罩 ---------- */
+
+/*
+ * 浅色：压成接近白的高亮雾面，正文对比度在任何时刻都达标。
+ * 深色：压成接近黑的深底，同时给一点 blur 让光团边缘更柔。
+ */
+.mask {
+  position: absolute;
+  inset: 0;
+  background-color: rgb(255 255 255 / 75%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+body[data-ds-dark-theme] .mask {
+  background-color: rgb(0 0 0 / 65%);
+}
+
+/* ---------- 关闭 / 减弱动效 ---------- */
+
+/*
+ * .static 由组件在「用户关掉开关」或「系统要求减弱动效」时加上。
+ * 只停动画，光团本身保留——否则关掉开关会看到背景突然变成纯色，
+ * 像是功能坏了。静态光团仍然是好看的底色。
+ */
+.static .blob {
+  animation: none;
+  opacity: 0.4;
+}
+
+/* 系统级减弱动效：即使开关是开的，也不跑动画 */
+@media (prefers-reduced-motion: reduce) {
+  .blob {
+    animation: none !important;
+  }
+}
+
+/*
+ * 移动端降低成本：光团少一个、blur 弱一点。
+ * blur(100px) 在低端手机上很吃 GPU，而小屏本来也看不出四个团的差别。
+ */
+@media (max-width: 767px) {
+  .blob {
+    filter: blur(70px);
+    width: 70vw;
+    height: 70vw;
+  }
+
+  .blobD {
+    display: none;
+  }
+
+  .mask {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}

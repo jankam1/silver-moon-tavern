@@ -156,6 +156,11 @@ export const zh = {
   inventoryCount: '线索 {clues} · 物品 {tags}',
   inventoryTags: '随身',
   inventoryClues: '线索',
+  settingsDynamicBackground: '动态背景效果',
+  settingsDynamicBackgroundHint:
+    '缓慢流动的弥散光晕。手机发热或耗电快时可以关掉，关掉后只保留静态底色。',
+  settingsDynamicBackgroundReduced:
+    '系统已开启「减弱动态效果」，光晕动画已自动停止。',
   settingsTokenSaver: '极致省 Token 模式',
   settingsTokenSaverHint:
     '开启后本轮请求只发必要内容：世界书预算压到 400，状态只留变动字段，事实账本只注入相关条目。只影响发出去的请求，不改本地记录。',

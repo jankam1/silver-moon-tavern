@@ -28,6 +28,7 @@ import {
   setReadUrlEnabled,
   setHistoryTokenBudget,
   setTokenSaver,
+  setDynamicBackground,
   setThemePreference,
   setTtsVoice,
   useSettings,
@@ -41,6 +42,7 @@ import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
 import { ApiKeyConfirm, ApiKeyField, useApiKeyEditor } from './ApiKeyField.js'
 import { PromptSetting } from './PromptSetting.js'
+import { useReducedMotion } from '../DynamicBackground.js'
 import { SearchSettingsField } from './SearchSettingsField.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
 import styles from './Settings.module.css'
@@ -114,6 +116,7 @@ const SettingsContent = ({
               <LocaleSetting />
               <TtsVoiceSetting />
               <LocationSetting />
+              <DynamicBackgroundSetting />
               <TokenSaverSetting />
               <PromptSetting />
             </>
@@ -422,6 +425,42 @@ const TokenSaverSetting = () => {
             />
           </div>
           <div className={styles.modelHint}>{t('settingsHistoryBudgetHint')}</div>
+        </div>
+      }
+    />
+  )
+}
+
+/**
+ * 动态背景开关。
+ *
+ * 关掉后光团保留静态色但停止一切动画——手机上持续跑 blur 动画很耗电，
+ * 发热时需要一个一键关掉的入口。
+ * 系统开启「减弱动态效果」时也会自动停用动画，这里顺带说明，
+ * 免得用户以为开关失灵。
+ */
+const DynamicBackgroundSetting = () => {
+  const t = useTranslate()
+  const dynamicBackground = useSettings((state) => state.dynamicBackground)
+  const reducedMotion = useReducedMotion()
+
+  return (
+    <SettingCell
+      label={t('settingsDynamicBackground')}
+      status={null}
+      action={
+        <div className={styles.modelSetting}>
+          <label className={styles.switch}>
+            <input
+              type="checkbox"
+              checked={dynamicBackground}
+              onChange={(event) => setDynamicBackground(event.target.checked)}
+            />
+            <span>{dynamicBackground ? t('settingsOn') : t('settingsOff')}</span>
+          </label>
+          <div className={styles.modelHint}>
+            {reducedMotion ? t('settingsDynamicBackgroundReduced') : t('settingsDynamicBackgroundHint')}
+          </div>
         </div>
       }
     />

@@ -3,7 +3,12 @@
   inset: 0;
   display: flex;
   overflow: hidden;
-  background-color: var(--dsw-alias-bg-base);
+  /*
+   * 透明底：背景光晕由 DynamicBackground 渲染在最底层（z-index: -1），
+   * 这里再铺一层不透明底色会把光晕整个盖住。
+   * 兜底底色由 body 与光晕组件自己的 background-color 提供。
+   */
+  background-color: transparent;
 }
 
 .main {

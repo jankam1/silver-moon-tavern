@@ -129,6 +129,14 @@ type Settings = {
    * 默认 4000；0 表示用默认值。
    */
   historyTokenBudget: number
+  /**
+   * 动态背景光晕。
+   *
+   * 默认开。关掉后只剩静态底色——手机上持续跑 blur 动画很耗电，
+   * 发热时需要一个一键关掉的开关。
+   * 系统开启「减弱动态效果」时也会自动停用动画（见 DynamicBackground）。
+   */
+  dynamicBackground: boolean
 }
 
 const KEYS = {
@@ -151,6 +159,7 @@ const KEYS = {
   statusBarVisible: 'chat-demo:status-bar',
   tokenSaver: 'chat-demo:token-saver',
   historyTokenBudget: 'chat-demo:history-token-budget',
+  dynamicBackground: 'chat-demo:dynamic-background',
 } as const
 
 const read = (key: string) => {
@@ -424,6 +433,8 @@ export const useSettings = create<Settings>(() => ({
   // 省 Token 模式默认关闭：它改变注入内容，不该在用户不知情时生效
   tokenSaver: read(KEYS.tokenSaver) === 'true',
   historyTokenBudget: resolveHistoryTokenBudget(read(KEYS.historyTokenBudget)),
+  // 默认开；只有明确存过 'false' 才关
+  dynamicBackground: read(KEYS.dynamicBackground) !== 'false',
 }))
 
 /** 当前搜索模式。 */
@@ -651,4 +662,10 @@ export const setHistoryTokenBudget = (value: number) => {
   const historyTokenBudget = resolveHistoryTokenBudget(String(value))
   write(KEYS.historyTokenBudget, String(historyTokenBudget))
   useSettings.setState({ historyTokenBudget })
+}
+
+/** 切换动态背景。 */
+export const setDynamicBackground = (dynamicBackground: boolean) => {
+  write(KEYS.dynamicBackground, String(dynamicBackground))
+  useSettings.setState({ dynamicBackground })
 }

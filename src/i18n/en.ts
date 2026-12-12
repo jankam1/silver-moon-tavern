@@ -163,6 +163,11 @@ export const en = {
   inventoryCount: '{clues} clues · {tags} items',
   inventoryTags: 'Carrying',
   inventoryClues: 'Clues',
+  settingsDynamicBackground: 'Dynamic background',
+  settingsDynamicBackgroundHint:
+    'Slowly drifting aurora glow. Turn it off if your phone heats up or drains fast — a static background remains.',
+  settingsDynamicBackgroundReduced:
+    'Your system has "reduce motion" enabled, so the glow animation is already stopped.',
   settingsTokenSaver: 'Extreme token saver',
   settingsTokenSaverHint:
     'Only essential content is sent: world-book budget drops to 400, state keeps changed fields only, and the fact ledger includes relevant entries only. Affects outgoing requests only — local records are untouched.',
