@@ -10,7 +10,7 @@ import {
 import { describeAttitudes } from './state-parse.js'
 import type { SearchMode, SearchResult } from '../search/providers.js'
 import { isClientSearchMode } from '../search/providers.js'
-import { formatLongTermMemory } from './longMemory.js'
+import { formatLongTermMemory, filterLedgerForContext } from './longMemory.js'
 import type { StoryCard } from './types.js'
 
 /**
@@ -67,7 +67,7 @@ const nameOf = (card: StoryCard, id: string): string =>
  * 满值的数值条不报——它没有信息量，只占每一轮的 token。
  * 不在场的 NPC 的态度也不报：这轮用不上，报出来反而会招来视角越界。
  */
-const stateBlock = (card: StoryCard): string => {
+const stateBlock = (card: StoryCard, tokenSaver = false): string => {
   const { live } = card.state
   const lines: string[] = []
   if (live.time) {
@@ -90,7 +90,68 @@ const stateBlock = (card: StoryCard): string => {
   if (attitudes) {
     lines.push(attitudes)
   }
+  /**
+   * 极致省 Token：只保留「当前有效数值」与「本轮的变动」。
+   *
+   * 常规模式下列出全部在场与全部未满时钟，其中很多是背景噪音
+   * （满血的血条、没动的时钟）。省 Token 模式下把这些压成一句，
+   * 只留最近一轮真正变过的字段。
+   *
+   * **只影响这一轮发出去的文本**，不改任何本地存储。
+   */
+  if (tokenSaver) {
+    return compactStateLines(card, lines)
+  }
   return lines.join('\n')
+}
+
+/**
+ * 精简 state 文本：去掉满值/未变的冗余项。
+ *
+ * 判据只有两条，都基于卡上的实际数据，不猜：
+ * - 数值条：满值的省略（满血不用每轮提醒）；非满值保留；
+ * - 时钟：进度为 0 的省略（还没启动的时钟不必占位）。
+ */
+const compactStateLines = (card: StoryCard, lines: string[]): string => {
+  const { live } = card.state
+  const compact: string[] = []
+  if (live.time) {
+    compact.push(`时间：${live.time}`)
+  }
+  if (live.place) {
+    compact.push(`地点：${live.place}`)
+  }
+  if (live.present.length > 0) {
+    compact.push(`在场：${live.present.map((id) => nameOf(card, id)).join('、')}`)
+  }
+  // 只保留非满值的条：满值是「没变化」的状态
+  const changed = live.gauges.filter((gauge) => gauge.value !== gauge.max)
+  if (changed.length > 0) {
+    compact.push(changed.map((gauge) => `${gauge.label} ${gauge.value}/${gauge.max}`).join('，'))
+  }
+  if (live.objective) {
+    compact.push(`目标：${live.objective}`)
+  }
+  // 时钟：只保留已经开始推进的
+  const moving = card.events.clocks
+    .map((clock) => ({ clock, filled: live.clockProgress[clock.id] ?? clock.filled }))
+    .filter((row) => row.filled > 0 && row.filled < row.clock.total)
+  if (moving.length > 0) {
+    compact.push(moving.map((row) => `${row.clock.name} ${row.filled}/${row.clock.total}`).join('，'))
+  }
+  // 态度：只保留非 0 的（0 是默认值，不携带信息）
+  const attitudeLines = describeAttitudes(
+    { present: live.present },
+    Object.fromEntries(
+      Object.entries(card.state.memory.attitudes).filter(([, value]) => value !== 0)
+    ),
+    card.cast.npcs
+  )
+  if (attitudeLines) {
+    compact.push(attitudeLines)
+  }
+  // 极端情况：全都被精简掉了，退回到原文本，免得 state 块整个消失
+  return compact.length > 0 ? compact.join('\n') : lines.join('\n')
 }
 
 /**
@@ -124,9 +185,24 @@ const clockBlock = (card: StoryCard): string => {
  * 有新的两层数据就用它；没有（旧卡、还没压缩过）时退回旧字段，
  * 保证老存档读出来的行为不变。
  */
-const memoryBlock = (card: StoryCard): string => {
+const memoryBlock = (card: StoryCard, playerInput?: string, tokenSaver = false): string => {
   const { memory } = card.state
-  const longTerm = formatLongTermMemory(memory.narrativeSummary, memory.factLedger)
+  /**
+   * 账本相关性过滤：只注入与最近对话相关的条目。
+   *
+   * 常规模式也做过滤——账本会随时间变长，全量注入既费 token
+   * 又稀释注意力。省 Token 模式下过滤更狠（每栏只留命中项，不留兜底）。
+   *
+   * 未命中的条目仍留在卡上，只是这一轮不发。
+   */
+  const recentText = playerInput ?? ''
+  const ledger = memory.factLedger
+    ? filterLedgerForContext(memory.factLedger, recentText, {
+        perGroup: tokenSaver ? 1 : 2,
+        hookFallback: tokenSaver ? 1 : 2,
+      })
+    : memory.factLedger
+  const longTerm = formatLongTermMemory(memory.narrativeSummary, ledger)
   if (longTerm) {
     // 旧的 summary / facts 仍可能有内容（历史遗留），一并附在后面，
     // 但不再重复已进账本的部分
@@ -222,22 +298,26 @@ export const buildDynamicParts = (
   options?: {
     history?: Message[]
     worldRuntime?: WorldBookRuntime
+    /** 极致省 Token：收紧世界书预算、精简 state、只注入相关账本 */
+    tokenSaver?: boolean
   }
 ): DynamicParts => {
   const dynamic = buildDynamicBlocks(card)
   const fromSections = (id: string): string =>
     dynamic.find((block) => block.id === id)?.body ?? ''
+  const tokenSaver = options?.tokenSaver === true
   const selection = selectWorldEntries({
     card,
     history: options?.history ?? [],
     playerInput,
     runtime: options?.worldRuntime ?? {},
+    tokenSaver,
   })
   return {
     env: env?.trim() ?? '',
-    state: stateBlock(card),
+    state: stateBlock(card, tokenSaver),
     clock: fromSections('events') || clockBlock(card),
-    memory: fromSections('memory') || memoryBlock(card),
+    memory: fromSections('memory') || memoryBlock(card, playerInput, tokenSaver),
     worldbook: describeSelectedEntries(selection.entries),
     searchResults: buildSearchBlock(searchResults),
     trigger: trigger?.trim() ?? '',
@@ -330,7 +410,11 @@ export const composeTurn = (
    */
   sessionMemory?: { summary: string[]; facts: string[] },
   /** 世界书触发需要的上下文；不传时退化成只看本轮输入 */
-  worldOptions?: { history?: Message[]; worldRuntime?: WorldBookRuntime }
+  worldOptions?: {
+    history?: Message[]
+    worldRuntime?: WorldBookRuntime
+    tokenSaver?: boolean
+  }
 ): string => {
   const input = playerInput.trim()
   const hasSearch = (searchResults?.length ?? 0) > 0
@@ -418,6 +502,7 @@ export const buildRequestMessages = ({
   hasTools,
   sessionMemory,
   worldRuntime,
+  tokenSaver,
 }: {
   history: Message[]
   question: UserMessage
@@ -469,6 +554,8 @@ export const buildRequestMessages = ({
   hasTools?: boolean
   /** 世界书运行时状态（驻留/冷却）；不传视为全新 */
   worldRuntime?: WorldBookRuntime
+  /** 极致省 Token 模式 */
+  tokenSaver?: boolean
 }): MessageParam[] => {
   const playerInput = question.content ?? ''
   // 只有客户端搜索模式才允许注入搜索结果；其余模式一律清空
@@ -481,6 +568,7 @@ export const buildRequestMessages = ({
           // 世界书 recent_turns 扫描要用历史；这个参数本来就有
           history,
           worldRuntime,
+          tokenSaver,
         })
   return toRequestMessages(
     history,

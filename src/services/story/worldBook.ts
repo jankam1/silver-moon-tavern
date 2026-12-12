@@ -69,13 +69,24 @@ export const normalizeEntry = (entry: WorldEntry): Required<
   matchScope: entry.matchScope === 'player_only' ? 'player_only' : 'recent_turns',
 })
 
-/** 预算：卡片没配时用默认值。 */
-export const worldBookBudget = (card: StoryCard): number => {
+/**
+ * 预算：卡片没配时用默认值。
+ *
+ * tokenSaver 打开时强制收到 400，无视卡片配置——那是用户明确要求的
+ * 「这一轮别花太多」；关掉后自动恢复卡片自己的预算。
+ */
+export const worldBookBudget = (card: StoryCard, tokenSaver = false): number => {
+  if (tokenSaver) {
+    return TOKEN_SAVER_BUDGET
+  }
   const value = card.world.worldBookTokenBudget
   return typeof value === 'number' && Number.isFinite(value) && value > 0
     ? Math.floor(value)
     : WORLD_BOOK_DEFAULT_BUDGET
 }
+
+/** 极致省 Token 模式下的世界书预算。 */
+export const TOKEN_SAVER_BUDGET = 400
 
 /**
  * 轻量字符估算。
@@ -159,13 +170,16 @@ export const selectWorldEntries = ({
   history,
   playerInput,
   runtime,
+  tokenSaver = false,
 }: {
   card: StoryCard
   history: Message[]
   playerInput: string
   runtime: WorldBookRuntime
+  /** 极致省 Token：预算强制收到 400 */
+  tokenSaver?: boolean
 }): WorldBookSelection => {
-  const budget = worldBookBudget(card)
+  const budget = worldBookBudget(card, tokenSaver)
   const entries = card.world.entries.map(normalizeEntry)
 
   const recentText = collectMatchText(history, playerInput)

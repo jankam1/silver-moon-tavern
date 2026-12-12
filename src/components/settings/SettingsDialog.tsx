@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   IconDarkOutline16,
   IconDataOutline16,
@@ -26,6 +26,8 @@ import {
   setLocation,
   setModel,
   setReadUrlEnabled,
+  setHistoryTokenBudget,
+  setTokenSaver,
   setThemePreference,
   setTtsVoice,
   useSettings,
@@ -112,6 +114,7 @@ const SettingsContent = ({
               <LocaleSetting />
               <TtsVoiceSetting />
               <LocationSetting />
+              <TokenSaverSetting />
               <PromptSetting />
             </>
           ) : (
@@ -362,6 +365,63 @@ const ReadUrlSetting = () => {
             {t('settingsReadUrlHint')}
             {!readUrlEnabled && overriddenByBuiltin ? t('settingsReadUrlBuiltinNote') : ''}
           </div>
+        </div>
+      }
+    />
+  )
+}
+
+/**
+ * 极致省 Token 模式 + 历史压缩阈值。
+ *
+ * 两件事放一起，因为它们回答同一个问题「一轮请求能花多少」：
+ * - 省 Token 模式收紧本轮注入量（世界书预算、state 冗余、账本条目）；
+ * - 阈值决定历史压缩的触发点。
+ *
+ * 两个开关都只影响**发出去的请求**，不改本地存的消息与存档。
+ */
+const TokenSaverSetting = () => {
+  const t = useTranslate()
+  const tokenSaver = useSettings((state) => state.tokenSaver)
+  const historyTokenBudget = useSettings((state) => state.historyTokenBudget)
+  const [draft, setDraft] = useState(String(historyTokenBudget))
+
+  // 外部改动（别处重置、迁移）时同步回输入框
+  useEffect(() => {
+    setDraft(String(historyTokenBudget))
+  }, [historyTokenBudget])
+
+  return (
+    <SettingCell
+      label={t('settingsTokenSaver')}
+      status={null}
+      action={
+        <div className={styles.modelSetting}>
+          <label className={styles.switch}>
+            <input
+              type="checkbox"
+              checked={tokenSaver}
+              onChange={(event) => setTokenSaver(event.target.checked)}
+            />
+            <span>{tokenSaver ? t('settingsOn') : t('settingsOff')}</span>
+          </label>
+          <div className={styles.modelHint}>{t('settingsTokenSaverHint')}</div>
+          <div className={styles.tokenBudget}>
+            <span className={styles.tokenBudgetLabel}>{t('settingsHistoryBudget')}</span>
+            <input
+              className={styles.input}
+              type="number"
+              min={500}
+              step={500}
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onBlur={() => {
+                const value = Number(draft)
+                setHistoryTokenBudget(Number.isFinite(value) && value > 0 ? value : 4000)
+              }}
+            />
+          </div>
+          <div className={styles.modelHint}>{t('settingsHistoryBudgetHint')}</div>
         </div>
       }
     />

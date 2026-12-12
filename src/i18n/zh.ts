@@ -152,6 +152,12 @@ export const zh = {
   settingsReadUrlHint:
     '开启后，模型可读取用户消息中的链接。关闭后不声明任何读取工具，历史中的思考内容不再回传，可提升缓存命中率。',
   settingsReadUrlBuiltinNote: '内置搜索模式仍会声明搜索工具，思考内容仍需回传。',
+  settingsTokenSaver: '极致省 Token 模式',
+  settingsTokenSaverHint:
+    '开启后本轮请求只发必要内容：世界书预算压到 400，状态只留变动字段，事实账本只注入相关条目。只影响发出去的请求，不改本地记录。',
+  settingsHistoryBudget: '历史压缩阈值',
+  settingsHistoryBudgetHint:
+    '历史估算超过这个 token 数就压缩最早的轮次，压到阈值以内为止；至少保留最近 2 轮原文。',
   thinkingSearchHint:
     '开启后，搜索模式下将使用深度思考搜索（多步推理），响应更慢但更准；关闭则使用标准联网搜索。',
   searchNoKey: '请先在设置中填入 {provider} 的 API Key',

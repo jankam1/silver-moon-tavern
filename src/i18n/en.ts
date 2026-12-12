@@ -159,6 +159,12 @@ export const en = {
     'When on, the model can read links in your messages. When off, no read tool is declared and reasoning is no longer sent back in history, improving cache hit rate.',
   settingsReadUrlBuiltinNote:
     ' Built-in search still declares its search tool, so reasoning is still sent back.',
+  settingsTokenSaver: 'Extreme token saver',
+  settingsTokenSaverHint:
+    'Only essential content is sent: world-book budget drops to 400, state keeps changed fields only, and the fact ledger includes relevant entries only. Affects outgoing requests only — local records are untouched.',
+  settingsHistoryBudget: 'History compaction threshold',
+  settingsHistoryBudgetHint:
+    'When estimated history tokens exceed this, the oldest turns are compacted until it fits; the latest 2 turns are always kept.',
   thinkingSearchHint:
     'When on, search uses deep-thinking search (multi-step reasoning): slower but more accurate. When off, standard web search.',
   searchNoKey: 'Add a {provider} API key in Settings first',

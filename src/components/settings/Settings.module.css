@@ -644,6 +644,26 @@
   text-align: right;
 }
 
+/* 历史压缩阈值：开关下方一行「标签 + 输入框」 */
+.tokenBudget {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+
+  input {
+    width: 96px;
+    text-align: right;
+  }
+}
+
+.tokenBudgetLabel {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
 /* 行内开关：原生 checkbox + 状态文字，跟随主题 */
 .switch {
   display: inline-flex;

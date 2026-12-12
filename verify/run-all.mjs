@@ -171,6 +171,12 @@ const SUITES = [
     fn: 'runLongMemoryVerify',
     desc: '两层长线记忆',
   },
+  {
+    name: 'token-saver',
+    module: 'token-saver-verify',
+    fn: 'runTokenSaverVerify',
+    desc: '省 Token 四项改造',
+  },
   { name: 'options', module: 'options-verify', fn: 'runOptionsVerify', desc: '行动选项解析' },
   { name: 'image', module: 'image-verify', fn: 'runImageVerify', desc: '识图多模态链路' },
   { name: 'snippets', module: 'snippets-verify', fn: 'runSnippetsVerify', desc: '提示词片段' },

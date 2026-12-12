@@ -117,6 +117,18 @@ type Settings = {
   siderCollapsed: boolean
   /** 输入框上方的状态条是否显示；默认开——玩家不知道有这个开关就不会去开 */
   statusBarVisible: boolean
+  /**
+   * 极致省 Token 模式。
+   *
+   * 开启后三处收紧：世界书预算压到 400、<state> 只发变动字段、
+   * 事实账本只注入相关条目。关掉即恢复用户原有的预算配置。
+   */
+  tokenSaver: boolean
+  /**
+   * 历史压缩阈值（token）。超过就压最早的轮次，直到降回以内。
+   * 默认 4000；0 表示用默认值。
+   */
+  historyTokenBudget: number
 }
 
 const KEYS = {
@@ -137,6 +149,8 @@ const KEYS = {
   promptSnippets: 'chat-demo:prompt-snippets',
   siderCollapsed: 'chat-demo:sider-collapsed',
   statusBarVisible: 'chat-demo:status-bar',
+  tokenSaver: 'chat-demo:token-saver',
+  historyTokenBudget: 'chat-demo:history-token-budget',
 } as const
 
 const read = (key: string) => {
@@ -359,6 +373,25 @@ const initialSnippets = () => {
   return snippets
 }
 
+/**
+ * 解析历史压缩阈值。
+ *
+ * 三条规则：
+ * - 没存过 / 非法值 → 默认 4000；
+ * - 太小（低于 500）→ 抬到 500：阈值过小会把上下文压得只剩骨架；
+ * - 太大 → 原样保留，那是用户的选择。
+ */
+export const resolveHistoryTokenBudget = (saved: string | null): number => {
+  const value = Number(saved)
+  if (!Number.isFinite(value) || value <= 0) {
+    return 4000
+  }
+  return Math.max(500, Math.floor(value))
+}
+
+/** 极致省 Token 模式下的世界书预算。 */
+export const TOKEN_SAVER_WORLD_BUDGET = 400
+
 /** 当前选中的 provider；列表为空时返回 undefined。 */
 export const getActiveProvider = (): LlmProvider | undefined => {
   const { providers, activeProviderId } = useSettings.getState()
@@ -388,6 +421,9 @@ export const useSettings = create<Settings>(() => ({
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
   // 没存过时默认显示；只有明确存过 'false' 才关
   statusBarVisible: read(KEYS.statusBarVisible) !== 'false',
+  // 省 Token 模式默认关闭：它改变注入内容，不该在用户不知情时生效
+  tokenSaver: read(KEYS.tokenSaver) === 'true',
+  historyTokenBudget: resolveHistoryTokenBudget(read(KEYS.historyTokenBudget)),
 }))
 
 /** 当前搜索模式。 */
@@ -602,4 +638,17 @@ export const setSiderCollapsed = (siderCollapsed: boolean) => {  write(KEYS.side
 export const setStatusBarVisible = (statusBarVisible: boolean) => {
   write(KEYS.statusBarVisible, String(statusBarVisible))
   useSettings.setState({ statusBarVisible })
+}
+
+/** 切换极致省 Token 模式。 */
+export const setTokenSaver = (tokenSaver: boolean) => {
+  write(KEYS.tokenSaver, String(tokenSaver))
+  useSettings.setState({ tokenSaver })
+}
+
+/** 设置历史压缩阈值；非法值回落到默认。 */
+export const setHistoryTokenBudget = (value: number) => {
+  const historyTokenBudget = resolveHistoryTokenBudget(String(value))
+  write(KEYS.historyTokenBudget, String(historyTokenBudget))
+  useSettings.setState({ historyTokenBudget })
 }

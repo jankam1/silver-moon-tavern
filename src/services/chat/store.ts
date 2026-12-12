@@ -64,8 +64,9 @@ import {
   snapshotScene,
   type SceneSnapshot,
 } from '../story/hint.js'
-import { extractFacts, KEEP_ROUNDS, mergeSummary, splitHistory } from '../story/memory.js'
+import { extractFacts, KEEP_ROUNDS, mergeSummary } from '../story/memory.js'
 import { compressMemory } from '../story/compress.js'
+import { MAX_COMPRESS_ROUNDS, planCompression } from '../story/tokenBudget.js'
 import {
   applyAttitudeChanges,
   applyClockChanges,
@@ -1365,18 +1366,30 @@ const compactHistory = async (
   history: Message[],
   card: StoryCard | undefined
 ): Promise<void> => {
-  const split = splitHistory(history, KEEP_ROUNDS)
-  if (split.head.length === 0) {
-    return
-  }
+  const settings = useSettings.getState()
+  const budget = settings.historyTokenBudget
+  const rounds = getContextRounds(history)
+  /**
+   * 按 token 阈值切分，而不是按固定轮数。
+   *
+   * 固定轮数（旧策略）的毛病：一轮短问答 200 token、一轮大段描写 2000 token，
+   * 同样留 8 轮，实际体积能差十倍。改成看总量之后，「压到阈值以内」
+   * 才是真正想要的目标。
+   */
+  const plan = planCompression(rounds, budget)
   const done = compressedRounds.get(sessionId) ?? 0
-  if (split.head.length <= done) {
-    return
-  }
-  // 只压「新增的那一段」：已覆盖的轮次不用重压
-  const pending = split.head.slice(done)
+  // 已压过的轮次不再重压：plan 的批次是按当前历史算的，从头开始
+  const batches = plan.batches.filter((_, index) => index >= done || done === 0)
+  const pending = batches.flat()
   if (pending.length === 0) {
     return
+  }
+  if (plan.exhausted) {
+    // 循环用尽仍超预算：记警告，交给截断兜底（这里不静默丢内容）
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[story] 历史 ${plan.remaining} token 超过预算 ${budget}，压缩 ${MAX_COMPRESS_ROUNDS} 次仍未达标，将按预算截断最早轮次`
+    )
   }
   const provider = getActiveProvider()
   if (!provider) {
@@ -1390,8 +1403,11 @@ const compactHistory = async (
    * 模型不给合法 JSON 时 compressMemory 内部已经降级成纯文本摘要。
    */
   const memory = card?.state.memory
+  const keep = plan.batches.length > 0
+    ? rounds.slice(pending.length)
+    : rounds
   const result = await compressMemory(provider, {
-    split: { keep: split.keep, head: pending },
+    split: { keep, head: pending },
     narrative: memory?.narrativeSummary,
     ledger: memory?.factLedger,
   })
@@ -1416,11 +1432,11 @@ const compactHistory = async (
           // 新两层结构
           narrativeSummary: result.narrative ?? current.narrativeSummary,
           factLedger: result.ledger ?? current.factLedger,
-          compressedRounds: split.head.length,
+          compressedRounds: pending.length,
         },
       },
     }
-    compressedRounds.set(sessionId, split.head.length)
+    compressedRounds.set(sessionId, pending.length)
     try {
       await saveStoryCard(await db.openChatDB(), nextCard)
       invalidateStoryCard(nextCard.id)
@@ -1434,7 +1450,7 @@ const compactHistory = async (
 
   // 无故事卡：写会话级字段
   const summaryText = result.narrative
-  compressedRounds.set(sessionId, split.head.length)
+  compressedRounds.set(sessionId, pending.length)
   if (!summaryText) {
     return
   }
@@ -2307,6 +2323,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           keepRounds: card ? KEEP_ROUNDS : undefined,
           // 世界书触发需要跨轮状态（驻留/冷却）；history 上面已经传过了
           worldRuntime: card ? (worldBookRuntimes.get(sessionId) ?? {}) : undefined,
+          // 极致省 Token：收紧世界书预算、精简 state、账本只注入相关项
+          tokenSaver: useSettings.getState().tokenSaver,
         })
         /**
          * 世界书触发跑一次，把新状态存回会话。

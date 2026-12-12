@@ -197,6 +197,92 @@ export const formatLedger = (ledger: FactLedger | undefined): string => {
 }
 
 /**
+ * 从文本里抽「关键实体」，用于账本相关性过滤。
+ *
+ * 不引入分词库，用两条轻量规则：
+ * 1. 中文：连续汉字按 2 字窗口切出候选片段（「银钥匙在沈砚身上」→
+ *    「银钥」「钥匙」「匙在」…），再与账本条目做包含判断；
+ * 2. 英文/数字：按词切。
+ *
+ * 为什么不直接用整句包含：账本写「银钥匙在沈砚身上」，最近对话写
+ * 「我把钥匙递过去」——整句对不上，但「钥匙」对得上。
+ */
+export const extractEntities = (text: string): string[] => {
+  const entities = new Set<string>()
+  // 中文：连续的汉字串，按 2 字窗口
+  for (const run of text.match(/[\u4e00-\u9fff]{2,}/g) ?? []) {
+    for (let i = 0; i + 2 <= run.length; i += 1) {
+      entities.add(run.slice(i, i + 2))
+    }
+  }
+  // 英文与数字：整词
+  for (const word of text.match(/[A-Za-z0-9_]{2,}/g) ?? []) {
+    entities.add(word.toLowerCase())
+  }
+  return [...entities]
+}
+
+/** 一条账本事实是否与给定实体集合相关。 */
+const factIsRelevant = (fact: string, entities: string[]): boolean => {
+  const lower = fact.toLowerCase()
+  return entities.some((entity) => lower.includes(entity))
+}
+
+/**
+ * 账本相关性过滤：只注入与最近对话相关的条目。
+ *
+ * 为什么需要它：账本会随时间变长，但绝大多数条目与当前这一轮无关。
+ * 每轮把全部条目塞进 <memory>，等于让模型读一份不断变长的档案，
+ * 既费 token 又稀释注意力。
+ *
+ * 两条保底：
+ * 1. `unresolvedHooks` 里的条目是「还没解决的悬念」，模型随时可能要用，
+ *    无条件保留前 N 条；
+ * 2. 其余各栏若一条都没命中，也保留前 1 条——完全不注入会让模型
+ *    对「已知事实」失忆，反而更容易吃书。
+ *
+ * 没被选中的条目**不删除**，只是这一轮不发。
+ */
+export const filterLedgerForContext = (
+  ledger: FactLedger | undefined,
+  recentText: string,
+  {
+    perGroup = 1,
+    hookFallback = 2,
+  }: {
+    /** 每栏最多保留几条命中项 */
+    perGroup?: number
+    /** unresolvedHooks 无条件保留的前 N 条 */
+    hookFallback?: number
+  } = {}
+): FactLedger => {
+  if (!ledger || isLedgerEmpty(ledger)) {
+    return { ...EMPTY_FACT_LEDGER }
+  }
+  const entities = extractEntities(recentText)
+  const filtered: FactLedger = { ...EMPTY_FACT_LEDGER }
+
+  for (const key of FACT_LEDGER_KEYS) {
+    const items = ledger[key] ?? []
+    if (items.length === 0) {
+      continue
+    }
+    const hits = items.filter((fact) => factIsRelevant(fact, entities))
+    if (hits.length > 0) {
+      filtered[key] = hits.slice(0, perGroup)
+      continue
+    }
+    // 没命中时的保底
+    if (key === 'unresolvedHooks') {
+      filtered[key] = items.slice(0, hookFallback)
+    } else {
+      filtered[key] = items.slice(0, 1)
+    }
+  }
+  return filtered
+}
+
+/**
  * 拼「长期记忆」注入块。
  *
  * 明确标注「严禁与最新状态冲突」：模型看到旧摘要和当前 <state> 不一致时，
