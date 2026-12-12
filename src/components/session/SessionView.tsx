@@ -8,6 +8,7 @@ import { StoryBindingButton } from '../story/StoryBindingButton.js'
 import { CheckGate } from '../story/CheckGate.js'
 import { DebugPanel } from '../story/DebugPanel.js'
 import { StatusBar } from '../story/StatusBar.js'
+import { InventoryBar } from '../story/InventoryBar.js'
 import { MobileHeader } from './MobileHeader.js'
 import styles from './SessionView.module.css'
 
@@ -43,6 +44,7 @@ export const SessionView = ({
         footer={
           <div className={styles.inputContainer}>
             <StatusBar session={session} />
+            <InventoryBar sessionId={session.id} cardId={session.story?.cardId} />
             <DebugPanel sessionId={session.id} />
             <ChatInput sessionId={session.id} />
             <div className={styles.caveat}>{t('contentCaveat')}</div>

@@ -177,6 +177,12 @@ const SUITES = [
     fn: 'runTokenSaverVerify',
     desc: '省 Token 四项改造',
   },
+  {
+    name: 'story-ext',
+    module: 'story-ext-verify',
+    fn: 'runStoryExtVerify',
+    desc: '时钟/线索/场景/备份',
+  },
   { name: 'options', module: 'options-verify', fn: 'runOptionsVerify', desc: '行动选项解析' },
   { name: 'image', module: 'image-verify', fn: 'runImageVerify', desc: '识图多模态链路' },
   { name: 'snippets', module: 'snippets-verify', fn: 'runSnippetsVerify', desc: '提示词片段' },

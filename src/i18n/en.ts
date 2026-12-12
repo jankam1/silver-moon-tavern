@@ -159,6 +159,10 @@ export const en = {
     'When on, the model can read links in your messages. When off, no read tool is declared and reasoning is no longer sent back in history, improving cache hit rate.',
   settingsReadUrlBuiltinNote:
     ' Built-in search still declares its search tool, so reasoning is still sent back.',
+  inventoryTitle: 'Inventory & clues',
+  inventoryCount: '{clues} clues · {tags} items',
+  inventoryTags: 'Carrying',
+  inventoryClues: 'Clues',
   settingsTokenSaver: 'Extreme token saver',
   settingsTokenSaverHint:
     'Only essential content is sent: world-book budget drops to 400, state keeps changed fields only, and the fact ledger includes relevant entries only. Affects outgoing requests only — local records are untouched.',

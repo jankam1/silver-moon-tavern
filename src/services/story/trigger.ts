@@ -1,4 +1,6 @@
-import type { EventsModule, Trigger, TriggerCondition } from './types.js'
+import type { ClockCondition, EventsModule, Trigger, TriggerCondition } from './types.js'
+import { clockValue, isClockComplete, normalizeClock } from './clock.js'
+import type { Clock, LiveState } from './types.js'
 
 /**
  * 条件触发器。
@@ -65,16 +67,48 @@ export const matchCondition = (
 }
 
 /**
+ * 时钟条件是否满足。
+ *
+ * - full：时钟已完成（进度条满格 / 倒计时归零）；
+ * - reached：进度达到阈值。两种模式下「达到」的含义不同——
+ *   进度条看「已走 >= value」，倒计时看「剩余 <= value」，
+ *   因为对倒计时来说 value 表示「还剩几格时就该触发」。
+ *
+ * 时钟找不到时返回 false：不猜、不默认。
+ */
+export const matchClockCondition = (
+  condition: ClockCondition,
+  clocks: Clock[],
+  live: LiveState | undefined
+): boolean => {
+  if (!live) {
+    return false
+  }
+  const clock = clocks.find((item) => item.id === condition.clockId)
+  if (!clock) {
+    return false
+  }
+  if (condition.kind === 'full') {
+    return isClockComplete(clock, live)
+  }
+  const normalized = normalizeClock(clock)
+  const value = clockValue(clock, live)
+  const threshold = condition.value ?? 0
+  return normalized.mode === 'countdown' ? value <= threshold : value >= threshold
+}
+
+/**
  * 单个触发器是否命中。
  *
- * when 与 condition 是「或」：任一满足即命中。
- * when 为空且没有 condition 视为不命中（避免空字符串匹配一切）。
+ * when / condition / clockCondition 三者是「或」：任一满足即命中。
+ * 全部为空视为不命中（避免空字符串匹配一切）。
  * once 已触发过的直接跳过。
  */
 export const matchTrigger = (
   trigger: Trigger,
   haystack: string,
-  gauges: { key: string; value: number }[] = []
+  gauges: { key: string; value: number }[] = [],
+  clockContext?: { clocks: Clock[]; live: LiveState }
 ): boolean => {
   // once 为 true 且已触发过：不再命中
   if (trigger.once && trigger.fired) {
@@ -83,7 +117,14 @@ export const matchTrigger = (
   const when = trigger.when.trim()
   const whenHit = when ? haystack.includes(when) : false
   const conditionHit = trigger.condition ? matchCondition(trigger.condition, gauges) : false
-  return whenHit || conditionHit
+  const clockHit = trigger.clockCondition
+    ? matchClockCondition(
+        trigger.clockCondition,
+        clockContext?.clocks ?? [],
+        clockContext?.live
+      )
+    : false
+  return whenHit || conditionHit || clockHit
 }
 
 /**
@@ -110,12 +151,16 @@ export const resolvePresentNames = (
  */
 export const findTriggered = (
   triggers: Trigger[],
-  context: TriggerContext
+  context: TriggerContext,
+  clockContext?: { clocks: Clock[]; live: LiveState }
 ): TriggerMatch[] => {
   const haystack = buildMatchText(context)
   const matches: TriggerMatch[] = []
   for (const trigger of triggers) {
-    if (matchTrigger(trigger, haystack, context.gauges ?? []) && trigger.then.trim()) {
+    if (
+      matchTrigger(trigger, haystack, context.gauges ?? [], clockContext) &&
+      trigger.then.trim()
+    ) {
       matches.push({ trigger, text: trigger.then.trim() })
     }
   }

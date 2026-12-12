@@ -10,6 +10,7 @@ import {
   type WorldEntry,
 } from './types.js'
 import { WORLD_ENTRY_DEFAULT_ORDER } from './worldBook.js'
+import { normalizeClock } from './clock.js'
 
 /**
  * 故事卡的 IndexedDB 访问层。
@@ -101,7 +102,8 @@ export const normalizeCard = (card: StoryCard): StoryCard => ({
     ...card.events,
     threads: card.events?.threads ?? [],
     foreshadows: card.events?.foreshadows ?? [],
-    clocks: card.events?.clocks ?? [],
+    // 时钟：补齐 mode / maxSegments / onCompleteAction
+    clocks: (card.events?.clocks ?? []).map(normalizeClock),
     triggers: card.events?.triggers ?? [],
   },
   state: {
@@ -111,7 +113,13 @@ export const normalizeCard = (card: StoryCard): StoryCard => ({
       present: card.state?.live?.present ?? [],
       gauges: card.state?.live?.gauges ?? [],
       clockProgress: card.state?.live?.clockProgress ?? {},
+      // 场景锚点：旧卡没有这两项，补空值
+      currentLocation: card.state?.live?.currentLocation ?? '',
+      connectedLocations: card.state?.live?.connectedLocations ?? [],
     },
+    // 线索板与随身标签
+    clues: card.state?.clues ?? [],
+    tags: card.state?.tags ?? [],
     memory: {
       summary: card.state?.memory?.summary ?? [],
       facts: card.state?.memory?.facts ?? [],

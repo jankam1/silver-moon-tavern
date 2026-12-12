@@ -82,6 +82,9 @@ import {
   type WorldBookRuntime,
 } from '../story/worldBook.js'
 import { appendDeltas, collectDeltas, nextRound } from '../story/stateDelta.js'
+import { applyClueActions, applyTagActions, parseClueTags } from '../story/clues.js'
+import { applySceneChange, parseScene } from '../story/scene.js'
+import { completeActionOf } from '../story/clock.js'
 import { saveStoryCard } from '../story/db.js'
 import { invalidateStoryCard } from '../story/cache.js'
 import { createClient } from '../llm/index.js'
@@ -1513,10 +1516,27 @@ const applyStoryMarks = async (
   const full = reply.blocks.map((block) => (block.type === 'text' ? block.text : '')).join('')
   const gaugeKeys = card.state.live.gauges.map((gauge) => gauge.key)
   const parsed = parseMarks(full, gaugeKeys)
+  /**
+   * 线索 / 标签 / 场景：与 state 那套分开解析。
+   *
+   * 它们作用在完全不同的数据结构上（clues / tags / live 的地点字段），
+   * 合进 parseMarks 会让那个函数变成什么都管的巨型解析器。
+   */
+  /**
+   * 正文清理串行：state/clock/attitude → clue/tag → scene。
+   *
+   * 每段解析都基于**上一段的结果**，否则后一段会把前一段摘掉的标记
+   * 重新带回来（各自基于 full 时，最后一次赋值只保留了最后一段的效果）。
+   */
+  const clueTags = parseClueTags(parsed.text)
+  const scene = parseScene(clueTags.text)
   if (
     parsed.states.length === 0 &&
     parsed.clocks.length === 0 &&
     parsed.attitudes.length === 0 &&
+    clueTags.clues.length === 0 &&
+    clueTags.tags.length === 0 &&
+    !scene &&
     !parsed.hasUnclosed
   ) {
     return reply
@@ -1535,9 +1555,26 @@ const applyStoryMarks = async (
   if (clockResult.filled.length > 0) {
     filledClockNotices.set(sessionId, describeFilledClocks(clockResult.filled))
   }
+  /**
+   * 时钟完成动作：把 onCompleteAction 里的标记也执行一遍。
+   *
+   * 这样「时钟满了自动抬高警戒」不用玩家手动改状态。
+   * 递归只走一层：完成动作里再写时钟标记不会再触发新的完成动作，
+   * 否则一个自增的时钟能把自己无限推满。
+   */
+  const completeActions = clockResult.filled
+    .map((clock) => completeActionOf(clock))
+    .filter(Boolean)
+    .join('\n')
+  const completeParsed = completeActions
+    ? parseMarks(completeActions, gaugeKeys)
+    : null
+  const completeState = completeParsed
+    ? applyStateChanges(stateResult.live, completeParsed.states, locked)
+    : { live: stateResult.live, applied: [], reasons: {} }
   clockTriggers.set(
     sessionId,
-    snapshotClockTriggers(card.events.clocks, clockResult.live)
+    snapshotClockTriggers(card.events.clocks, completeState.live)
   )
 
   // 态度：模型写的是 NPC 名字，这里按 id / 名字两种形态解析后落到 memory 上
@@ -1562,12 +1599,18 @@ const applyStoryMarks = async (
   const deltas = collectDeltas({
     round: nextRound(log),
     before: card.state.live,
-    after: clockResult.live,
+    // 用完成动作之后的状态：时钟满了触发的状态变更也要进审计日志
+    after: completeState.live,
     clocks: card.events.clocks,
     attitudesBefore: card.state.memory.attitudes,
     attitudesAfter: attitudeResult.attitudes,
     npcNames,
-    reasons: { ...stateResult.reasons, ...clockResult.reasons, ...attitudeResult.reasons },
+    reasons: {
+      ...stateResult.reasons,
+      ...completeState.reasons,
+      ...clockResult.reasons,
+      ...attitudeResult.reasons,
+    },
     now: Date.now(),
   })
 
@@ -1575,8 +1618,13 @@ const applyStoryMarks = async (
     ...card,
     state: {
       ...card.state,
-      live: clockResult.live,
+      live: scene
+        ? applySceneChange(completeState.live, scene.change)
+        : completeState.live,
       memory: { ...card.state.memory, attitudes: attitudeResult.attitudes },
+      // 线索与标签：按标记增删改
+      clues: applyClueActions(card.state.clues ?? [], clueTags.clues, createId),
+      tags: applyTagActions(card.state.tags ?? [], clueTags.tags, createId),
       deltaLog: appendDeltas(log, deltas),
     },
   }
@@ -1585,7 +1633,10 @@ const applyStoryMarks = async (
   if (
     stateResult.applied.length > 0 ||
     clockResult.applied.length > 0 ||
-    attitudeResult.applied.length > 0
+    attitudeResult.applied.length > 0 ||
+    clueTags.clues.length > 0 ||
+    clueTags.tags.length > 0 ||
+    scene !== null
   ) {
     // 解析失败的标记在这里留痕：它们不会中断渲染，但必须能查
     for (const warning of parsed.warnings) {
@@ -1604,7 +1655,15 @@ const applyStoryMarks = async (
   }
 
   // 正文去掉标记；未闭合标记也一并清掉，避免半截标签露出来
-  if (parsed.text !== full) {
+  /**
+   * 正文清理顺序：先摘 state/clock/attitude，再摘 clue/tag，最后摘 scene。
+   *
+   * 三段各管各的标记，串行处理保证最终正文里一个 `[[` 都不剩——
+   * 早先只摘了第一段，线索与场景标记会原样漏给玩家。
+   */
+  const cleanedText = scene ? scene.text : clueTags.text
+
+  if (cleanedText !== full) {
     let replaced = false
     const blocks: ReplyBlock[] = []
     for (const block of reply.blocks) {
@@ -1616,7 +1675,7 @@ const applyStoryMarks = async (
         continue
       }
       replaced = true
-      blocks.push({ ...block, text: parsed.text })
+      blocks.push({ ...block, text: cleanedText })
     }
     return { ...reply, blocks }
   }
@@ -2212,16 +2271,21 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           for (const npc of card.cast.npcs) {
             nameById[npc.id] = npc.name
           }
-          const matches = findTriggered(card.events.triggers, {
-            playerInput: prepared.question.content,
-            // 上一轮模型的正文：允许「NPC 说了某句话」这类触发
-            lastNarration: '',
-            place: card.state.live.place,
-            present: resolvePresentNames(card.state.live.present, nameById),
-            time: card.state.live.time,
-            // 供 condition 比较：只给 key 与当前值
-            gauges: card.state.live.gauges.map((g) => ({ key: g.key, value: g.value })),
-          })
+          const matches = findTriggered(
+            card.events.triggers,
+            {
+              playerInput: prepared.question.content,
+              // 上一轮模型的正文：允许「NPC 说了某句话」这类触发
+              lastNarration: '',
+              place: card.state.live.place,
+              present: resolvePresentNames(card.state.live.present, nameById),
+              time: card.state.live.time,
+              // 供 condition 比较：只给 key 与当前值
+              gauges: card.state.live.gauges.map((g) => ({ key: g.key, value: g.value })),
+            },
+            // 时钟条件需要时钟定义与当前进度
+            { clocks: card.events.clocks, live: card.state.live }
+          )
           if (matches.length > 0) {
             triggerNotice = describeTriggers(matches)
             // once 的置 fired 并写库，避免下一轮重复触发

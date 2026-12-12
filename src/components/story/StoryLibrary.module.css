@@ -467,8 +467,50 @@
   color: var(--dsw-alias-label-caption);
 }
 
-/* ---------- 长期记忆 / 事实账本 ---------- */
+/* ---------- 整库备份 ---------- */
 
+.backupRow {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.backupButton {
+  flex: 1;
+  padding: 6px 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+.backupSummary {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.backupHint {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* ---------- 长期记忆 / 事实账本 ---------- */
 .longMemory {
   display: flex;
   flex-direction: column;

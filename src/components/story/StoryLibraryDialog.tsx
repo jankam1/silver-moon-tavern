@@ -37,11 +37,22 @@ import {
   createAndSelectStoryCard,
   deleteStoryCardById,
   flushStorySaves,
+  loadStoryCards,
   selectStoryCard,
   updateActiveStoryCard,
   useActiveStoryCard,
   useStoryCardsInit,
 } from './useStoryCards.js'
+import { openChatDB } from '../../services/chat/db.js'
+import {
+  backupFileName,
+  buildBackup,
+  describeBackup,
+  importBackup,
+  parseBackup,
+  type ConflictPolicy,
+  type StoryBackup,
+} from '../../services/story/backup.js'
 import styles from './StoryLibrary.module.css'
 
 const SECTIONS: { value: StoryEditorSection; label: string }[] = [
@@ -80,6 +91,66 @@ const StoryLibraryContent = () => {
   const [clearing, setClearing] = useState(false)
   /** 导入用的隐藏 file input：菜单里点一下代替系统按钮 */
   const importInput = useRef<HTMLInputElement>(null)
+  /** 整库备份的隐藏 file input */
+  const backupInput = useRef<HTMLInputElement>(null)
+  /** 备份导出/导入进行中 */
+  const [backingUp, setBackingUp] = useState(false)
+  /** 待确认导入的备份（先看清内容再决定策略） */
+  const [pendingBackup, setPendingBackup] = useState<StoryBackup | null>(null)
+
+  /** 全量备份导出：把卡、存档、会话打成一份 JSON 下载。 */
+  const handleExportBackup = async () => {
+    setBackingUp(true)
+    try {
+      const db = await openChatDB()
+      const backup = await buildBackup(db)
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = backupFileName()
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      showToast(`已导出 ${backup.cards.length} 张卡、${backup.sessions.length} 条会话`)
+    } catch {
+      showToast('备份导出失败，请重试')
+    } finally {
+      setBackingUp(false)
+    }
+  }
+
+  /** 选中备份文件：先解析并展示摘要，让玩家确认策略。 */
+  const handlePickBackup = async (file: File) => {
+    try {
+      const text = await file.text()
+      const backup = parseBackup(text)
+      setPendingBackup(backup)
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '备份文件无法解析')
+    }
+  }
+
+  /** 按策略导入。 */
+  const handleImportBackup = async (policy: ConflictPolicy) => {
+    if (!pendingBackup) {
+      return
+    }
+    setBackingUp(true)
+    try {
+      const db = await openChatDB()
+      const result = await importBackup(db, pendingBackup, policy)
+      setPendingBackup(null)
+      showToast(
+        `已导入 ${result.cards} 张卡、${result.sessions} 条会话${result.skipped > 0 ? `，跳过 ${result.skipped} 项` : ''}`
+      )
+      // 让列表与缓存重新读库
+      await loadStoryCards()
+    } catch {
+      showToast('导入失败，请重试')
+    } finally {
+      setBackingUp(false)
+    }
+  }
 
   /** 导入一份卡片文件：解析 → 校验 → 换 id → 入库 → 选中。 */
   const handleImport = async (file: File) => {
@@ -123,6 +194,21 @@ const StoryLibraryContent = () => {
         }}
       />
 
+      {/* 整库备份文件选择 */}
+      <input
+        ref={backupInput}
+        type="file"
+        accept=".json,application/json"
+        style={{ display: 'none' }}
+        onChange={(event) => {
+          const file = event.target.files?.[0]
+          event.target.value = ''
+          if (file) {
+            void handlePickBackup(file)
+          }
+        }}
+      />
+
       <div className={styles.sidebar}>
         <div className={styles.sidebarHead}>
           <span className={styles.sidebarTitle}>故事卡</span>
@@ -156,6 +242,25 @@ const StoryLibraryContent = () => {
               清空全部数据…
             </button>
           ) : null}
+          {/* 整库备份：换机器/换浏览器后原样恢复 */}
+          <div className={styles.backupRow}>
+            <button
+              type="button"
+              className={styles.backupButton}
+              onClick={() => void handleExportBackup()}
+              disabled={backingUp}
+            >
+              {backingUp ? '导出中…' : '全量备份导出'}
+            </button>
+            <button
+              type="button"
+              className={styles.backupButton}
+              onClick={() => backupInput.current?.click()}
+              disabled={backingUp}
+            >
+              恢复备份…
+            </button>
+          </div>
           {ready && loadError ? (
             <div className={styles.listState}>加载失败，关闭后重新打开试试。</div>
           ) : null}
@@ -334,6 +439,47 @@ const StoryLibraryContent = () => {
           }
         >
           删除「{card.name || '未命名故事'}」后不可恢复。已经绑定这张卡的对话不会受影响，但会提示设定缺失。
+        </Modal>
+      ) : null}
+
+      {/* 备份导入确认：先看清内容，再选冲突策略 */}
+      {pendingBackup ? (
+        <Modal
+          title="恢复备份"
+          onClose={() => setPendingBackup(null)}
+          footer={
+            <>
+              <Button variant="outlined" onClick={() => setPendingBackup(null)}>
+                取消
+              </Button>
+              <Button
+                variant="outlined"
+                disabled={backingUp}
+                onClick={() => void handleImportBackup('duplicate')}
+              >
+                另存为副本
+              </Button>
+              <Button
+                variant="outlined"
+                disabled={backingUp}
+                onClick={() => void handleImportBackup('overwrite')}
+              >
+                覆盖
+              </Button>
+              <Button disabled={backingUp} onClick={() => void handleImportBackup('skip')}>
+                跳过重名
+              </Button>
+            </>
+          }
+        >
+          <div className={styles.backupSummary}>{describeBackup(pendingBackup)}</div>
+          <div className={styles.backupHint}>
+            「跳过重名」只补回本地没有的项；「覆盖」用备份替换同 id 的项；
+            「另存为副本」给卡与会话换新 id，现有数据完全不动。
+            {pendingBackup.schemaVersion !== undefined
+              ? ` 备份结构版本 ${pendingBackup.schemaVersion}。`
+              : ''}
+          </div>
         </Modal>
       ) : null}
     </Modal>

@@ -11,6 +11,8 @@ import { describeAttitudes } from './state-parse.js'
 import type { SearchMode, SearchResult } from '../search/providers.js'
 import { isClientSearchMode } from '../search/providers.js'
 import { formatLongTermMemory, filterLedgerForContext } from './longMemory.js'
+import { formatCluesAndTags } from './clues.js'
+import { describeScene } from './scene.js'
 import type { StoryCard } from './types.js'
 
 /**
@@ -320,9 +322,22 @@ export const buildDynamicParts = (
     memory: fromSections('memory') || memoryBlock(card, playerInput, tokenSaver),
     worldbook: describeSelectedEntries(selection.entries),
     searchResults: buildSearchBlock(searchResults),
-    trigger: trigger?.trim() ?? '',
+    trigger: joinHintParts(
+      trigger?.trim() ?? '',
+      // 线索与标签：未结案线索 + 随身物品/状态，让模型在检定时参考
+      formatCluesAndTags(card.state.clues, card.state.tags),
+      // 场景锚点：当前地点与可达地点
+      describeScene(card.state.live)
+    ),
   }
 }
+
+/** 把几段提示拼成一段，空段自动省略。 */
+const joinHintParts = (...parts: string[]): string =>
+  parts
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join('\n')
 
 /**
  * 按规格顺序拼成本轮 user 消息的正文。

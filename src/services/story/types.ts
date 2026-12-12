@@ -319,13 +319,36 @@ export type Clock = {
   /** 如 '刺客逼近王都'。 */
   name: string
   filled: number
-  /** 建议 4 或 6。 */
+  /** 总格数；建议 4 / 6 / 8。 */
   total: number
   /** 推进条件，如 '每完成一个场景'。 */
   advanceOn: string
   /** 填满后的强制事件。 */
   onFull: string
+  /**
+   * 时钟类型：
+   * - progress：进度条，0 → total，填满出事（默认，与旧数据兼容）；
+   * - countdown：倒计时，从 total → 0，归零出事。
+   *
+   * 两者的差异只体现在「什么算完」与文案上，底层都用 clockProgress 存当前值。
+   */
+  mode?: ClockMode
+  /**
+   * 格子数。给了就以它为准，同时覆盖 total——
+   * 界面上只让玩家选 4/6/8，避免手填出 3 格这种既不好看也不好玩的值。
+   */
+  maxSegments?: 4 | 6 | 8
+  /**
+   * 完成时自动执行的一次性指令。
+   *
+   * 支持与模型输出相同的标记语法（如 `[[state: alert_level=+1]]`），
+   * 由前端解析后落到卡片上——这样「时钟满了抬高警戒」不用玩家手动改状态。
+   */
+  onCompleteAction?: string
 }
+
+/** 时钟类型。 */
+export type ClockMode = 'progress' | 'countdown'
 
 /** 数值比较条件：轻量版，只支持单条比较。 */
 export type TriggerCondition = {
@@ -333,6 +356,25 @@ export type TriggerCondition = {
   gauge: string
   op: '<' | '<=' | '>' | '>=' | '='
   value: number
+}
+
+/**
+ * 时钟条件：按某个时钟的进度触发。
+ *
+ * 与数值条件分开，因为时钟用 id 而不是 key 标识，且判据是
+ * 「达到第几格」/「是否填满」，不是通用的大小比较。
+ */
+export type ClockCondition = {
+  /** 时钟 id */
+  clockId: string
+  /**
+   * 触发方式：
+   * - reached：进度 >= value（进度条）或剩余 <= value（倒计时）；
+   * - full：已完成（进度条满格 / 倒计时归零）。
+   */
+  kind: 'reached' | 'full'
+  /** kind 为 reached 时的阈值；full 时忽略 */
+  value?: number
 }
 
 /**
@@ -347,6 +389,8 @@ export type Trigger = {
   when: string
   /** 可选的数值条件；与 when 是「或」关系。 */
   condition?: TriggerCondition
+  /** 可选的时钟条件；与其它条件同为「或」关系。 */
+  clockCondition?: ClockCondition
   /** 命中后注入提示。 */
   then: string
   /** true 只触发一次，false 可重复。 */
@@ -387,6 +431,15 @@ export type LiveState = {
   objective: string
   /** clockId -> 已填格数；时钟的实时进度。 */
   clockProgress: Record<string, number>
+  /**
+   * 场景锚点：当前所在地点名。
+   *
+   * 与 place 的区别：place 是给模型看的自由文本（「银月城东门外的盐车旁」），
+   * currentLocation 是场景图的节点名（「银月城东门」），用来做可达性判断与世界书加权。
+   */
+  currentLocation?: string
+  /** 从 currentLocation 出发可以直接到达的地点名。 */
+  connectedLocations?: string[]
 }
 
 /** 跨轮不常变的长期记忆，走系统提示注入。 */
@@ -460,6 +513,21 @@ export type StateModule = {
   live: LiveState
   memory: Memory
   /**
+   * 线索板：调查类玩法用。
+   *
+   * 每条线索有验证状态——`verified` 是已证实，`disputed` 是被推翻或存疑。
+   * 未结案的线索（verified 或 disputed 之前）会注入上下文，结案的不再注入。
+   */
+  clues?: Clue[]
+  /**
+   * 随身标签：道具与状态效果。
+   *
+   * 与 memory.factLedger.keyItems 的分工：账本是「长期硬事实」（叙事层），
+   * tags 是「当前随身、会影响判定的东西」（机制层）——装备加成、临时状态
+   * 从这里读取，所以每条带 effect 文本供模型参考。
+   */
+  tags?: Tag[]
+  /**
    * 变动审计日志：每次状态结算后追加，供状态条点击查看。
    *
    * 缺省为 undefined（老卡不需要迁移），读取方一律用 `?? []`。
@@ -467,6 +535,40 @@ export type StateModule = {
    */
   deltaLog?: StateDeltaEntry[]
 }
+
+/** 一条线索。 */
+export type Clue = {
+  /** 稳定 id，用于更新与去重 */
+  id: string
+  /** 标题，也是 [[clue: update|标题|...]] 的匹配键 */
+  title: string
+  /** 简要描述 */
+  detail: string
+  /**
+   * 验证状态：
+   * - open：还没确认（默认）
+   * - verified：已证实
+   * - disputed：被推翻 / 存疑
+   */
+  status: ClueStatus
+  /** 记录于第几轮，用于排序 */
+  round?: number
+}
+
+export type ClueStatus = 'open' | 'verified' | 'disputed'
+
+/** 一个随身标签：道具或状态。 */
+export type Tag = {
+  id: string
+  /** item（道具）/ status（状态效果） */
+  kind: TagKind
+  /** 名称，也是 [[tag: remove|名称]] 的匹配键 */
+  name: string
+  /** 效果说明或检定修正，如「潜行 +1」 */
+  effect: string
+}
+
+export type TagKind = 'item' | 'status'
 
 // ---------------------------------------------------------------- 叙事
 
