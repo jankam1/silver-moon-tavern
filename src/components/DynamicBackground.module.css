@@ -1,13 +1,13 @@
 /*
- * 动态弥散光晕背景。
+ * 弥散光晕动态背景（Aurora Background）。
  *
- * 三层：光团（blur 后的圆）→ 遮罩（压亮度保对比度）→ 页面内容。
- * 整层固定在视口最底部，不参与布局，也不接收指针事件。
+ * 三层：光团（纯色 + 强 blur 融合）→ 遮罩（保对比度）→ 页面内容。
  *
- * 色彩强度的两个关键：
- * 1. 光团自身要够饱和（不透明度高、色相分明）；
- * 2. 遮罩要「压亮度但不洗色」——深色主题用低透明度黑，
- *    否则 65% 黑叠上去等于把颜色全吃掉，只剩一片黑。
+ * 设计要点：
+ * - 光团用**纯色**而不是 radial-gradient：blur(120px) 之后渐变会糊成一片灰，
+ *   纯色才能保留色相。融合交给 blur 本身。
+ * - 只用 transform / opacity 做动画，配 will-change 走 GPU 合成层。
+ * - 忙碌态通过 CSS 变量切色相 + 缩短动画时长，不用 JS 逐帧改样式。
  */
 
 .root {
@@ -16,8 +16,46 @@
   z-index: -1;
   overflow: hidden;
   pointer-events: none;
-  /* 底色兜底：光团之外的地方仍是主题底色 */
   background-color: var(--dsw-alias-bg-base);
+
+  /*
+   * 色相变量：空闲时是冷色系（蓝 / 青 / 白 / 粉紫），
+   * 忙碌时整体偏移到暖色（橘黄 / 淡紫），由 .busy 覆盖。
+   *
+   * 用变量而不是写死颜色，是为了让「色相平滑过渡」只靠一次
+   * transition 完成——逐条改 background 会触发重绘且无法插值。
+   */
+  --blob-a: #a1c4fd;
+  --blob-b: #c2e9fb;
+  --blob-c: #fdfbfb;
+  --blob-d: #fbc2eb;
+  --drift-speed: 1;
+}
+
+/* 深色主题：光晕调暗，避免刺眼 */
+body[data-ds-dark-theme] .root {
+  --blob-a: #1e3a8a;
+  --blob-b: #0e7490;
+  --blob-c: #312e81;
+  --blob-d: #6b21a8;
+}
+
+/* ---------- AI 忙碌：暖色 + 稍快 ---------- */
+
+.root.busy {
+  --blob-a: #fcd34d;
+  --blob-b: #fca5a5;
+  --blob-c: #fde68a;
+  --blob-d: #c4b5fd;
+  /* 加快约 35%：能感觉到「在运转」，又不至于晃眼 */
+  --drift-speed: 0.72;
+}
+
+body[data-ds-dark-theme] .root.busy {
+  --blob-a: #b45309;
+  --blob-b: #9d174d;
+  --blob-c: #a16207;
+  --blob-d: #6d28d9;
 }
 
 /* ---------- 光团层 ---------- */
@@ -25,214 +63,215 @@
 .aurora {
   position: absolute;
   inset: 0;
-  /* 稍微放大，避免光团漂到边缘时露出硬边 */
+  /* 放大一点，避免光团漂到边缘时露出硬边 */
   transform: scale(1.2);
-  /*
-   * 混合模式：让光团之间相互叠加发光，而不是互相覆盖。
-   * screen 在深色底上会把重叠区提亮成更亮的色带，
-   * 这是「极光」那种层次感的来源；浅色底上会自动退化成柔和的淡色。
-   */
-  mix-blend-mode: screen;
-}
-
-body:not([data-ds-dark-theme]) .aurora {
-  /* 浅色底用 multiply 才不会把白底洗成一片灰 */
-  mix-blend-mode: multiply;
-  opacity: 0.85;
 }
 
 .blob {
   position: absolute;
   display: block;
-  /* 至少 50vw：够大才不会看成「几个圆点」，而是连成一片的光 */
-  width: 62vw;
-  height: 62vw;
-  min-width: 480px;
-  min-height: 480px;
+  /* 规格要求：宽度至少 60vw，高度至少 60vh */
+  width: 60vw;
+  height: 60vh;
+  min-width: 520px;
+  min-height: 520px;
   border-radius: 50%;
   /*
-   * blur 是这套效果的核心：没有它只是几个彩色圆，加了才是光团。
-   * 80px 而不是 100px——太强会把颜色糊成一片灰。
+   * 120px：完全融合、边缘消失。低于这个值能看出圆的轮廓，
+   * 高于它色相会被糊淡——120 是「像光不像圆」的临界点。
    */
-  filter: blur(80px);
+  filter: blur(120px);
+  opacity: 0.85;
+  /* GPU 合成层：动画只改 transform / opacity，不触发布局与重绘 */
   will-change: transform, opacity;
+  /*
+   * 色相切换的过渡：颜色变量变化时用 background-color 插值，
+   * 0.9s 足够看出「平滑变色」，又不至于慢到没反应。
+   */
+  transition: background-color 0.9s ease-in-out;
 }
 
 /*
- * 四个光团用不同的色相与轨迹，色值给足饱和度。
+ * 四个光团：不同色、不同起点、不同轨迹与周期（20-30s 区间）。
  *
- * 深色主题下这些颜色会被遮罩压暗但仍保留色相；
- * 浅色主题下由 multiply 混合自然变柔和，不必换一套色。
+ * 周期刻意取互质感的数字（21 / 24 / 27 / 30），
+ * 这样四个动画的相位会持续错开，不会周期性地「同时对齐」形成突兀的律动。
+ * 时长乘 --drift-speed：忙碌时整体加快，空闲时恢复。
  */
 .blobA {
-  top: -8%;
-  left: -6%;
-  background: radial-gradient(circle at 40% 40%, rgb(59 130 246), transparent 72%);
-  animation: drift-a 26s ease-in-out infinite alternate;
+  top: -10%;
+  left: -8%;
+  background-color: var(--blob-a);
+  animation: drift-a calc(21s * var(--drift-speed)) ease-in-out infinite alternate;
 }
 
 .blobB {
-  top: 4%;
-  right: -10%;
-  background: radial-gradient(circle at 50% 50%, rgb(147 51 234), transparent 72%);
-  animation: drift-b 32s ease-in-out infinite alternate;
+  top: -6%;
+  right: -12%;
+  background-color: var(--blob-b);
+  animation: drift-b calc(24s * var(--drift-speed)) ease-in-out infinite alternate;
 }
 
 .blobC {
-  bottom: -10%;
-  left: 4%;
-  background: radial-gradient(circle at 45% 55%, rgb(6 182 212), transparent 72%);
-  animation: drift-c 28s ease-in-out infinite alternate;
+  bottom: -12%;
+  left: 2%;
+  background-color: var(--blob-c);
+  animation: drift-c calc(27s * var(--drift-speed)) ease-in-out infinite alternate;
 }
 
 .blobD {
-  bottom: -6%;
-  right: -4%;
-  background: radial-gradient(circle at 55% 45%, rgb(236 72 153), transparent 72%);
-  animation: drift-d 36s ease-in-out infinite alternate;
+  bottom: -8%;
+  right: -6%;
+  background-color: var(--blob-d);
+  animation: drift-d calc(30s * var(--drift-speed)) ease-in-out infinite alternate;
 }
 
-/* ---------- 漂移关键帧：平移 + 缩放 + 透明度呼吸 ---------- */
+/* ---------- 漂移关键帧 ---------- */
 
 @keyframes drift-a {
-  0% {
+  from {
     transform: translate3d(0, 0, 0) scale(1);
-    opacity: 0.75;
+    opacity: 0.7;
   }
 
-  50% {
-    transform: translate3d(8vw, 6vh, 0) scale(1.18);
+  to {
+    transform: translate3d(12vw, 8vh, 0) scale(1.25);
     opacity: 0.95;
-  }
-
-  100% {
-    transform: translate3d(-4vw, 12vh, 0) scale(0.92);
-    opacity: 0.65;
   }
 }
 
 @keyframes drift-b {
-  0% {
-    transform: translate3d(0, 0, 0) scale(1.08);
-    opacity: 0.7;
+  from {
+    transform: translate3d(0, 0, 0) scale(1.1);
+    opacity: 0.75;
   }
 
-  50% {
-    transform: translate3d(-9vw, 8vh, 0) scale(0.9);
-    opacity: 0.92;
-  }
-
-  100% {
-    transform: translate3d(6vw, 14vh, 0) scale(1.2);
-    opacity: 0.62;
+  to {
+    transform: translate3d(-14vw, 10vh, 0) scale(0.9);
+    opacity: 1;
   }
 }
 
 @keyframes drift-c {
-  0% {
+  from {
     transform: translate3d(0, 0, 0) scale(0.95);
-    opacity: 0.68;
+    opacity: 0.65;
   }
 
-  50% {
-    transform: translate3d(10vw, -8vh, 0) scale(1.15);
+  to {
+    transform: translate3d(10vw, -10vh, 0) scale(1.2);
     opacity: 0.9;
-  }
-
-  100% {
-    transform: translate3d(-7vw, -12vh, 0) scale(1.02);
-    opacity: 0.6;
   }
 }
 
 @keyframes drift-d {
-  0% {
-    transform: translate3d(0, 0, 0) scale(1.12);
-    opacity: 0.66;
+  from {
+    transform: translate3d(0, 0, 0) scale(1.15);
+    opacity: 0.7;
   }
 
-  50% {
-    transform: translate3d(-8vw, -9vh, 0) scale(0.92);
-    opacity: 0.88;
-  }
-
-  100% {
-    transform: translate3d(9vw, -5vh, 0) scale(1.1);
-    opacity: 0.58;
+  to {
+    transform: translate3d(-12vw, -8vh, 0) scale(0.95);
+    opacity: 0.95;
   }
 }
 
 /* ---------- 可读性遮罩 ---------- */
 
 /*
- * 深色：**只用 25% 黑**。
+ * 遮罩是「必须做」的一层：光团流动时同一区域的平均亮度会周期性变化，
+ * 没有它正文会间歇性掉出对比度合格区。
  *
- * 上一版是 65% 黑，叠在已经 blur 过的光团上等于把颜色全部吃掉——
- * 屏幕上只剩一片黑，这正是「看不到颜色」的直接原因。
- * 25% 足够压住最亮处（实测正文对比度仍达标），又保住了色相。
+ * backdrop-filter 在这里起的作用是「把光团糊得更匀」，
+ * 让底色在任意时刻都是平滑的渐变，而不是有明暗斑块。
  *
- * 另外用 backdrop-filter 轻微模糊，让光团边缘更柔，
- * 但强度很低，不至于把颜色糊掉。
+ * 写法说明：用 @supports 包一层。
+ * Lightning CSS 按 targets 自动加前缀时，会把「标准属性 + 前缀属性」
+ * 这一对合并成只剩前缀版本（它认为目标浏览器都认前缀）。
+ * 包进 @supports 之后两条声明分属不同规则，压缩器不再合并，
+ * 标准属性得以保留——非 WebKit 内核（Firefox）才读得到。
  */
 .mask {
   position: absolute;
   inset: 0;
-  background-color: rgb(0 0 0 / 25%);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background-color: rgb(255 255 255 / 60%);
 }
 
-/* 浅色：白色遮罩压到 55%，足够淡又不至于把光团洗没 */
-body:not([data-ds-dark-theme]) .mask {
-  background-color: rgb(255 255 255 / 55%);
+@supports (backdrop-filter: blur(20px)) {
+  .mask {
+    backdrop-filter: blur(20px);
+  }
+}
+
+@supports (-webkit-backdrop-filter: blur(20px)) {
+  .mask {
+    -webkit-backdrop-filter: blur(20px);
+  }
+}
+
+body[data-ds-dark-theme] .mask {
+  background-color: rgb(0 0 0 / 70%);
 }
 
 /* ---------- 关闭 / 减弱动效 ---------- */
 
 /*
- * .static 由组件在「用户关掉开关」或「系统要求减弱动效」时加上。
- * 只停动画，光团本身保留——否则关掉开关会看到背景突然变成纯色，
- * 像是功能坏了。静态光团仍然是好看的底色。
+ * .static：用户关掉开关，或系统要求减弱动效。
+ *
+ * 光团保留静态色但停掉动画——直接变纯色会让人以为功能坏了。
+ * 关掉开关时遮罩加深到接近不透明，等于「纯色静态背景」。
  */
 .static .blob {
   animation: none;
-  opacity: 0.6;
+  opacity: 0.55;
+  will-change: auto;
+}
+
+.static .mask {
+  background-color: rgb(255 255 255 / 92%);
+}
+
+body[data-ds-dark-theme] .static .mask {
+  background-color: rgb(0 0 0 / 92%);
 }
 
 /* 系统级减弱动效：即使开关是开的，也不跑动画 */
 @media (prefers-reduced-motion: reduce) {
   .blob {
     animation: none !important;
+    transition: none !important;
   }
 }
 
 /*
- * 移动端：光团少一个、blur 弱一点。
- * blur(80px) 在低端手机上很吃 GPU，而小屏本来也看不出四个团的差别。
- * 注意**不要**去掉 backdrop-filter 之外再把颜色调暗——
- * 移动端屏幕小、亮度低，反而需要更饱和的颜色才看得出来。
+ * 移动端：blur 降到 70px（低端机 120px 很吃 GPU），
+ * 光团稍小、去掉 backdrop-filter。
+ * 遮罩同步放淡一点，否则小屏上颜色会被压没。
  */
 @media (max-width: 767px) {
   .blob {
-    filter: blur(60px);
+    filter: blur(70px);
     width: 78vw;
     height: 78vw;
-    min-width: 300px;
-    min-height: 300px;
-  }
-
-  .blobD {
-    display: none;
+    min-width: 320px;
+    min-height: 320px;
   }
 
   .mask {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
-    /* 移动端没有 backdrop 模糊，遮罩要更淡才留得住颜色 */
-    background-color: rgb(0 0 0 / 18%);
+    background-color: rgb(255 255 255 / 55%);
   }
 
-  body:not([data-ds-dark-theme]) .mask {
-    background-color: rgb(255 255 255 / 48%);
+  body[data-ds-dark-theme] .mask {
+    background-color: rgb(0 0 0 / 62%);
+  }
+
+  .static .mask {
+    background-color: rgb(255 255 255 / 90%);
+  }
+
+  body[data-ds-dark-theme] .static .mask {
+    background-color: rgb(0 0 0 / 90%);
   }
 }
