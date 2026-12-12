@@ -230,8 +230,61 @@ export const WorldEditor = ({
                 checked={entry.always}
                 onChange={(event) => patchEntry(entry.id, { always: event.target.checked })}
               />
-              常驻注入（不依赖关键词）
+              常驻注入（整条并入系统提示，不依赖关键词）
             </label>
+            {/* 触发引擎：常驻候选、排序、驻留、冷却、匹配范围 */}
+            <FieldGrid>
+              <label className={styles.checkbox}>
+                <input
+                  type="checkbox"
+                  checked={entry.alwaysActive ?? false}
+                  onChange={(event) => patchEntry(entry.id, { alwaysActive: event.target.checked })}
+                />
+                每轮都参与注入（受预算约束）
+              </label>
+              <TextField
+                label="排序权重"
+                value={String(entry.order ?? 100)}
+                placeholder="100"
+                hint="数字越小越靠前；预算不够时优先保留靠前的"
+                onChange={(value) => {
+                  const order = Number(value)
+                  patchEntry(entry.id, { order: Number.isFinite(order) ? order : 100 })
+                }}
+              />
+              <TextField
+                label="驻留轮数"
+                value={String(entry.stickyRounds ?? 0)}
+                placeholder="0"
+                hint="命中后即使没再提到也继续注入几轮"
+                onChange={(value) => {
+                  const rounds = Math.max(0, Math.floor(Number(value) || 0))
+                  patchEntry(entry.id, { stickyRounds: rounds })
+                }}
+              />
+              <TextField
+                label="冷却轮数"
+                value={String(entry.cooldownRounds ?? 0)}
+                placeholder="0"
+                hint="触发后隔几轮才能再次触发"
+                onChange={(value) => {
+                  const rounds = Math.max(0, Math.floor(Number(value) || 0))
+                  patchEntry(entry.id, { cooldownRounds: rounds })
+                }}
+              />
+              <label className={styles.checkbox}>
+                <input
+                  type="checkbox"
+                  checked={(entry.matchScope ?? 'recent_turns') === 'player_only'}
+                  onChange={(event) =>
+                    patchEntry(entry.id, {
+                      matchScope: event.target.checked ? 'player_only' : 'recent_turns',
+                    })
+                  }
+                />
+                只匹配玩家输入（默认还会扫最近 2 轮对话）
+              </label>
+            </FieldGrid>
           </ListItem>
         ))}
         <AddButton
@@ -239,13 +292,33 @@ export const WorldEditor = ({
             patchWorld({
               entries: [
                 ...world.entries,
-                { id: createId(), keywords: [], content: '', always: false },
+                {
+                  id: createId(),
+                  keywords: [],
+                  content: '',
+                  always: false,
+                  alwaysActive: false,
+                  order: 100,
+                  stickyRounds: 0,
+                  cooldownRounds: 0,
+                  matchScope: 'recent_turns',
+                },
               ],
             })
           }
         >
           + 新增词条
         </AddButton>
+        <TextField
+          label="世界书预算（字符）"
+          value={String(world.worldBookTokenBudget ?? 1200)}
+          placeholder="1200"
+          hint="每轮注入世界书的总字符上限，超出按排序权重截断"
+          onChange={(value) => {
+            const budget = Math.floor(Number(value) || 0)
+            patchWorld({ worldBookTokenBudget: budget > 0 ? budget : undefined })
+          }}
+        />
       </Section>
     </>
   )

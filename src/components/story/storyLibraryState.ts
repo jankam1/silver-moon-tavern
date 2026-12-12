@@ -14,6 +14,7 @@ export type StoryEditorSection =
   | 'rules'
   | 'cast'
   | 'state'
+  | 'memory'
   | 'triggers'
   | 'saves'
   | 'prompt'

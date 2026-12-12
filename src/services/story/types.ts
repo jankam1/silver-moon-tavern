@@ -35,16 +35,57 @@ export type Faction = {
   reputation: number
 }
 
-/** 世界书条目：关键词命中才注入，用来承载不宜常驻的长设定。 */
+/**
+ * 世界书条目：关键词命中才注入，用来承载不宜常驻的长设定。
+ *
+ * 除 id / keywords / content / always 外的字段全部可选，
+ * 旧版导入的卡缺这些字段时由 normalizeCard 补默认值。
+ */
 export type WorldEntry = {
   id: string
   /** 命中任意一个即注入。 */
   keywords: string[]
   /** 注入正文，建议 200 字以内。 */
   content: string
-  /** 常驻注入：核心设定才打开，其余靠关键词触发以省 token。 */
+  /**
+   * 常驻注入：核心设定才打开，其余靠关键词触发以省 token。
+   *
+   * 与 alwaysActive 的区别：always 是**旧字段**，语义是「整条常驻、永不参与排序」；
+   * alwaysActive 是新的触发引擎字段，参与排序与预算，只是跳过关键词匹配。
+   * 两者任一为真都算常驻。
+   */
   always: boolean
+  /** 无视关键词直接进入候选；仍受预算与排序约束。默认 false。 */
+  alwaysActive?: boolean
+  /**
+   * 排序权重：**数字越小越靠前**，默认 100。
+   *
+   * 预算不够时按这个顺序从前往后累加，所以把它理解成「重要度」，
+   * 核心设定给 10，杂项给 200。
+   */
+  order?: number
+  /**
+   * 命中后持续驻留的轮数，默认 0。
+   *
+   * 驻留期内即使本轮没匹配到关键词也保持激活——用来处理
+   * 「玩家刚进教堂，接下来几轮都该知道教堂的规矩」这类场景。
+   */
+  stickyRounds?: number
+  /**
+   * 驻留结束后的冷却轮数，默认 0。
+   *
+   * 冷却期内不重复触发，防止同一条设定每隔一轮就刷一次。
+   */
+  cooldownRounds?: number
+  /**
+   * 关键词匹配范围：默认 'recent_turns'（最近最多 2 轮对话），
+   * 'player_only' 只扫玩家这一轮输入。
+   */
+  matchScope?: WorldEntryScope
 }
+
+/** 世界书条目的关键词匹配范围。 */
+export type WorldEntryScope = 'recent_turns' | 'player_only'
 
 /** 世界观：给叙事画边界，不直接给剧情。 */
 export type WorldModule = {
@@ -66,6 +107,13 @@ export type WorldModule = {
   summary: string
   /** 关键词触发条目，不进系统提示。 */
   entries: WorldEntry[]
+  /**
+   * 世界书注入的字符预算，默认 1200。
+   *
+   * 用字符数而不是 token：引入分词库太重，而中文里「1 字 ≈ 1 token」
+   * 的估算误差对「够不够塞下一条」这个判断已经够用。
+   */
+  worldBookTokenBudget?: number
 }
 
 // ---------------------------------------------------------------- 规则
@@ -342,6 +390,45 @@ export type LiveState = {
 }
 
 /** 跨轮不常变的长期记忆，走系统提示注入。 */
+/**
+ * 结构化事实账本。
+ *
+ * 与 narrativeSummary 的分工：摘要是「发生了什么」的流水，
+ * 账本是「已经确认、不可再推翻」的硬事实。后者按类分栏，
+ * 模型读到时不用在散文里找，也就更不容易记错。
+ *
+ * 每条控制在 25 字以内：再长就变成第二个摘要，
+ * 而且四栏加起来会顶掉本该留给剧情正文的预算。
+ */
+export type FactLedger = {
+  /** NPC 死活、立场变化、当前位置/状态 */
+  npcStatus: string[]
+  /** 关键道具、信物、封印/钥匙归属 */
+  keyItems: string[]
+  /** 已改变的机关、阵营局势、环境永久变化 */
+  worldChanges: string[]
+  /** 未解悬念、待办委托、埋下的伏笔 */
+  unresolvedHooks: string[]
+}
+
+/** 事实账本的四个分栏键，遍历时用。 */
+export const FACT_LEDGER_KEYS = [
+  'npcStatus',
+  'keyItems',
+  'worldChanges',
+  'unresolvedHooks',
+] as const
+
+export type FactLedgerKey = (typeof FACT_LEDGER_KEYS)[number]
+
+/** 空账本；缺字段时用它兜底。 */
+export const EMPTY_FACT_LEDGER: FactLedger = {
+  npcStatus: [],
+  keyItems: [],
+  worldChanges: [],
+  unresolvedHooks: [],
+}
+
 export type Memory = {
   /** 滚动摘要，保留最近数条；前端负责挤掉最旧的。 */
   summary: string[]
@@ -354,6 +441,18 @@ export type Memory = {
    * 所以它是一条会自己长起来的数据，不再是手填的死值。
    */
   attitudes: Record<string, number>
+  /**
+   * 剧情流水摘要（两层记忆的上层）。
+   *
+   * 与 summary 的区别：summary 是「每压一次追加一条」的滚动列表，
+   * narrativeSummary 是**整段合并后的一段连贯叙述**，超长时整段重写。
+   * 前者保留时间切片，后者保留连贯性，两者互补。
+   */
+  narrativeSummary?: string
+  /** 结构化硬事实账本（两层记忆的下层）。 */
+  factLedger?: FactLedger
+  /** 已经压缩到第几轮；用于判断「这批旧轮次是否已处理过」。 */
+  compressedRounds?: number
 }
 
 /** 状态：给记忆。热状态每轮更新，冷记忆跨轮沉淀。 */

@@ -65,7 +65,7 @@ import {
   type SceneSnapshot,
 } from '../story/hint.js'
 import { extractFacts, KEEP_ROUNDS, mergeSummary, splitHistory } from '../story/memory.js'
-import { compressRounds } from '../story/compress.js'
+import { compressMemory } from '../story/compress.js'
 import {
   applyAttitudeChanges,
   applyClockChanges,
@@ -76,6 +76,10 @@ import {
   snapshotClockTriggers,
   type ClockTriggerState,
 } from '../story/state-parse.js'
+import {
+  selectWorldEntries,
+  type WorldBookRuntime,
+} from '../story/worldBook.js'
 import { appendDeltas, collectDeltas, nextRound } from '../story/stateDelta.js'
 import { saveStoryCard } from '../story/db.js'
 import { invalidateStoryCard } from '../story/cache.js'
@@ -1378,11 +1382,20 @@ const compactHistory = async (
   if (!provider) {
     return
   }
-  const result = await compressRounds(provider, {
-    keep: split.keep,
-    head: pending,
+  /**
+   * 走两层记忆压缩：剧情摘要 + 事实账本。
+   *
+   * 与旧 compressRounds 的区别：一次请求同时拿回 narrative 与四栏账本，
+   * 而不是只拿一段散文。旧路径保留在 compress.ts 里给「回退」用——
+   * 模型不给合法 JSON 时 compressMemory 内部已经降级成纯文本摘要。
+   */
+  const memory = card?.state.memory
+  const result = await compressMemory(provider, {
+    split: { keep: split.keep, head: pending },
+    narrative: memory?.narrativeSummary,
+    ledger: memory?.factLedger,
   })
-  if (!result.summary) {
+  if (!result.narrative && !result.ledger) {
     return
   }
 
@@ -1390,15 +1403,20 @@ const compactHistory = async (
   if (card) {
     // 压缩期间玩家可能已经切走或改了卡：以当前库里的卡为准，别覆盖别人的改动
     const latest = getCachedStoryCard(card.id) ?? card
-    const memory = latest.state.memory
+    const current = latest.state.memory
     const nextCard: StoryCard = {
       ...latest,
       state: {
         ...latest.state,
         memory: {
-          ...memory,
-          summary: mergeSummary(memory.summary, result.summary),
-          facts: extractFacts(result.summary, memory.facts),
+          ...current,
+          // 旧字段继续维护：摘要列表与 facts 是其它界面在用的
+          summary: result.narrative ? mergeSummary(current.summary, result.narrative) : current.summary,
+          facts: result.narrative ? extractFacts(result.narrative, current.facts) : current.facts,
+          // 新两层结构
+          narrativeSummary: result.narrative ?? current.narrativeSummary,
+          factLedger: result.ledger ?? current.factLedger,
+          compressedRounds: split.head.length,
         },
       },
     }
@@ -1415,8 +1433,11 @@ const compactHistory = async (
   }
 
   // 无故事卡：写会话级字段
-  const summaryText = result.summary
+  const summaryText = result.narrative
   compressedRounds.set(sessionId, split.head.length)
+  if (!summaryText) {
+    return
+  }
   updateSession(sessionId, (session) => ({
     ...session,
     memorySummary: mergeSummary(session.memorySummary ?? [], summaryText),
@@ -1604,6 +1625,16 @@ const filledClockNotices = new Map<string, string>()
 
 /** 会话 → 各时钟「上一轮是否已满」，用来判断本轮是否是新填满。 */
 const clockTriggers = new Map<string, ClockTriggerState>()
+
+/**
+ * 会话 → 世界书运行时状态（驻留/冷却）。
+ *
+ * 放内存而不是写卡：它是「这一轮该不该注入」的瞬态计数，
+ * 每轮都会被重算。写库会让每次注入都触发一次 IndexedDB 写，
+ * 而它的价值只在连续几轮之内。
+ * 换卡或删会话时清掉，避免旧卡的状态泄漏到新卡的同名条目上。
+ */
+const worldBookRuntimes = new Map<string, WorldBookRuntime>()
 
 /** 会话 → 上一轮的地点与时间，用于检测场景切换。 */
 const sceneSnapshots = new Map<string, SceneSnapshot>()
@@ -2274,7 +2305,32 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           // 绑定故事卡时才裁剪：普通聊天没有摘要机制兜底，
           // 截断会让它「忘记」用户前面说过的话。
           keepRounds: card ? KEEP_ROUNDS : undefined,
+          // 世界书触发需要跨轮状态（驻留/冷却）；history 上面已经传过了
+          worldRuntime: card ? (worldBookRuntimes.get(sessionId) ?? {}) : undefined,
         })
+        /**
+         * 世界书触发跑一次，把新状态存回会话。
+         *
+         * 必须与上面组装用**同一份**输入（同样的 history / 玩家输入 / 旧状态），
+         * 否则组装时注入的条目和状态里记的条目会错位：
+         * 下一轮就会以为某条还在驻留期，实际它这轮根本没注入。
+         */
+        if (card) {
+          const selection = selectWorldEntries({
+            card,
+            history: prepared.history,
+            playerInput: prepared.question.content,
+            runtime: worldBookRuntimes.get(sessionId) ?? {},
+          })
+          worldBookRuntimes.set(sessionId, selection.runtime)
+          if (selection.droppedEntryIds.length > 0) {
+            // 预算截断要能查：否则玩家只会看到「这条设定怎么没生效」
+            // eslint-disable-next-line no-console
+            console.info(
+              `[story] 世界书预算 ${selection.usedChars}/${selection.budget}，丢弃：${selection.droppedEntryIds.join(',')}`
+            )
+          }
+        }
         // 链路第 4 环：模型最终看到的搜索块。
         // 和适配器的「响应」对照，才能排除「搜到了但注入被吞掉」这种情况。
         searchDebug('注入 prompt', searchBlockOf(messages) ?? '（本轮没有注入搜索块）')

@@ -1,7 +1,15 @@
 import type { IDBPDatabase } from 'idb'
 import type { ChatDB } from '../chat/db.js'
 import { PROMPT_BUDGET } from './defaults.js'
-import { STORY_SCHEMA_VERSION, type Character, type StoryCard, type StorySave } from './types.js'
+import {
+  STORY_SCHEMA_VERSION,
+  type Character,
+  type FactLedger,
+  type StoryCard,
+  type StorySave,
+  type WorldEntry,
+} from './types.js'
+import { WORLD_ENTRY_DEFAULT_ORDER } from './worldBook.js'
 
 /**
  * 故事卡的 IndexedDB 访问层。
@@ -25,6 +33,28 @@ const normalizeCharacter = (character: Character): Character => ({
   attrs: character.attrs ?? {},
 })
 
+/** 补齐世界书条目的新字段；旧卡导入后不会出现 undefined。 */
+const normalizeWorldEntry = (entry: WorldEntry): WorldEntry => ({
+  ...entry,
+  id: entry.id ?? '',
+  keywords: entry.keywords ?? [],
+  content: entry.content ?? '',
+  always: entry.always ?? false,
+  alwaysActive: entry.alwaysActive ?? false,
+  order: Number.isFinite(entry.order) ? (entry.order as number) : WORLD_ENTRY_DEFAULT_ORDER,
+  stickyRounds: Math.max(0, Math.floor(entry.stickyRounds ?? 0)),
+  cooldownRounds: Math.max(0, Math.floor(entry.cooldownRounds ?? 0)),
+  matchScope: entry.matchScope === 'player_only' ? 'player_only' : 'recent_turns',
+})
+
+/** 补齐事实账本的四个分栏。 */
+const normalizeFactLedger = (ledger: FactLedger | undefined): FactLedger => ({
+  npcStatus: ledger?.npcStatus ?? [],
+  keyItems: ledger?.keyItems ?? [],
+  worldChanges: ledger?.worldChanges ?? [],
+  unresolvedHooks: ledger?.unresolvedHooks ?? [],
+})
+
 /**
  * 读入的卡片可能来自旧版本或人工导入，补齐缺省字段后再交给界面。
  * 缺字段时补空值而不是抛错，保证一张坏卡不会让整个列表打不开。
@@ -37,7 +67,14 @@ export const normalizeCard = (card: StoryCard): StoryCard => ({
     ...card.world,
     factions: card.world?.factions ?? [],
     taboos: card.world?.taboos ?? [],
-    entries: card.world?.entries ?? [],
+    entries: (card.world?.entries ?? []).map(normalizeWorldEntry),
+    // 预算缺省时交给 worldBook.ts 的默认值兜底，这里只在给了合法值时保留
+    worldBookTokenBudget:
+      typeof card.world?.worldBookTokenBudget === 'number' &&
+      Number.isFinite(card.world.worldBookTokenBudget) &&
+      card.world.worldBookTokenBudget > 0
+        ? Math.floor(card.world.worldBookTokenBudget)
+        : undefined,
   },
   rules: {
     ...card.rules,
@@ -79,6 +116,10 @@ export const normalizeCard = (card: StoryCard): StoryCard => ({
       summary: card.state?.memory?.summary ?? [],
       facts: card.state?.memory?.facts ?? [],
       attitudes: card.state?.memory?.attitudes ?? {},
+      // 两层记忆：旧卡没有这两项，补空值即可，压缩时会自己长出来
+      narrativeSummary: card.state?.memory?.narrativeSummary ?? '',
+      factLedger: normalizeFactLedger(card.state?.memory?.factLedger),
+      compressedRounds: card.state?.memory?.compressedRounds ?? 0,
     },
   },
   narrative: { ...card.narrative },

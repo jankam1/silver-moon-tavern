@@ -467,6 +467,104 @@
   color: var(--dsw-alias-label-caption);
 }
 
+/* ---------- 长期记忆 / 事实账本 ---------- */
+
+.longMemory {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* 摘要正文：保留换行，给一个浅底把它和普通说明文字区分开 */
+.summaryBox {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: var(--dsw-alias-bg-skeleton);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ledgerAddRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+
+  .input {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+.ledgerGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 12px;
+
+  & + & {
+    margin-top: 8px;
+  }
+}
+
+.ledgerHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ledgerTitle {
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-tertiary);
+  user-select: none;
+}
+
+.ledgerList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ledgerItem {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 行内编辑：看起来像纯文本，聚焦时才显示边框 */
+.ledgerInput {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+  outline: none;
+
+  &:hover {
+    border-color: var(--dsw-alias-border-l2);
+  }
+
+  &:focus {
+    border-color: var(--dsw-alias-brand-primary);
+  }
+}
+
 .inlineInput {
   box-sizing: border-box;
   width: 160px;

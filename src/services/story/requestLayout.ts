@@ -2,10 +2,15 @@ import type { MessageParam } from '../api/types.js'
 import type { AssistantMessage, Message, UserMessage } from '../chat/types.js'
 import { toRequestMessages } from '../chat/reply.js'
 import { buildDynamicBlocks } from './prompt.js'
-import { describeWorldEntries, pickWorldEntries } from './reminder.js'
+import {
+  describeSelectedEntries,
+  selectWorldEntries,
+  type WorldBookRuntime,
+} from './worldBook.js'
 import { describeAttitudes } from './state-parse.js'
 import type { SearchMode, SearchResult } from '../search/providers.js'
 import { isClientSearchMode } from '../search/providers.js'
+import { formatLongTermMemory } from './longMemory.js'
 import type { StoryCard } from './types.js'
 
 /**
@@ -114,9 +119,28 @@ const clockBlock = (card: StoryCard): string => {
  *
  * 这两项原来在 System 里，是本次重构的重点搬迁对象——
  * 摘要每压一次就变、facts 每轮都可能追加，放 System 等于每轮让缓存归零。
+ *
+ * 两层结构（narrativeSummary + factLedger）优先：
+ * 有新的两层数据就用它；没有（旧卡、还没压缩过）时退回旧字段，
+ * 保证老存档读出来的行为不变。
  */
 const memoryBlock = (card: StoryCard): string => {
   const { memory } = card.state
+  const longTerm = formatLongTermMemory(memory.narrativeSummary, memory.factLedger)
+  if (longTerm) {
+    // 旧的 summary / facts 仍可能有内容（历史遗留），一并附在后面，
+    // 但不再重复已进账本的部分
+    const legacy: string[] = []
+    if (memory.facts.length > 0) {
+      legacy.push(
+        ['已确立的事实（不可推翻）：', ...memory.facts.map((fact) => `- ${fact}`)].join('\n')
+      )
+    }
+    if (memory.summary.length > 0) {
+      legacy.push(['最近发生的事：', ...memory.summary.map((item) => `- ${item}`)].join('\n'))
+    }
+    return [longTerm, ...legacy].join('\n\n')
+  }
   const parts: string[] = []
   if (memory.facts.length > 0) {
     parts.push(['已确立的事实（不可推翻）：', ...memory.facts.map((fact) => `- ${fact}`)].join('\n'))
@@ -183,24 +207,38 @@ export const buildSearchBlock = (results: SearchResult[] | undefined): string =>
  *
  * events / memory 两段走 prompt.ts 的统一开关与覆写逻辑，
  * 这样用户在编辑器里关掉或覆写的段落这里也照办，不会出现两套规则。
- * 覆写为空时才退回到模块生成的默认渲染。
+ * 覆写为空时才退回到模块生成的默认值。
+ *
+ * worldbook 走新的触发引擎（常驻/驻留/冷却/预算）。
+ * 需要跨轮状态时由调用方传入 worldRuntime 与 history；
+ * 不传时退化成「只看这一轮玩家输入、无状态」，与旧行为一致。
  */
 export const buildDynamicParts = (
   card: StoryCard,
   playerInput: string,
   trigger?: string,
   env?: string,
-  searchResults?: SearchResult[]
+  searchResults?: SearchResult[],
+  options?: {
+    history?: Message[]
+    worldRuntime?: WorldBookRuntime
+  }
 ): DynamicParts => {
   const dynamic = buildDynamicBlocks(card)
   const fromSections = (id: string): string =>
     dynamic.find((block) => block.id === id)?.body ?? ''
+  const selection = selectWorldEntries({
+    card,
+    history: options?.history ?? [],
+    playerInput,
+    runtime: options?.worldRuntime ?? {},
+  })
   return {
     env: env?.trim() ?? '',
     state: stateBlock(card),
     clock: fromSections('events') || clockBlock(card),
     memory: fromSections('memory') || memoryBlock(card),
-    worldbook: describeWorldEntries(pickWorldEntries(card, playerInput)),
+    worldbook: describeSelectedEntries(selection.entries),
     searchResults: buildSearchBlock(searchResults),
     trigger: trigger?.trim() ?? '',
   }
@@ -290,7 +328,9 @@ export const composeTurn = (
    * 普通聊天/小说写作没有卡片，也就没有 card.state.memory，
    * 长线跑下来完全没有压缩。这两个参数补上那条路。
    */
-  sessionMemory?: { summary: string[]; facts: string[] }
+  sessionMemory?: { summary: string[]; facts: string[] },
+  /** 世界书触发需要的上下文；不传时退化成只看本轮输入 */
+  worldOptions?: { history?: Message[]; worldRuntime?: WorldBookRuntime }
 ): string => {
   const input = playerInput.trim()
   const hasSearch = (searchResults?.length ?? 0) > 0
@@ -315,7 +355,14 @@ export const composeTurn = (
     }
     return blocks.join('\n\n')
   }
-  const parts = buildDynamicParts(card, playerInput, trigger, env, searchResults)
+  const parts = buildDynamicParts(
+    card,
+    playerInput,
+    trigger,
+    env,
+    searchResults,
+    worldOptions
+  )
   const hasDynamic =
     parts.env !== '' ||
     parts.state !== '' ||
@@ -370,6 +417,7 @@ export const buildRequestMessages = ({
   searchMode,
   hasTools,
   sessionMemory,
+  worldRuntime,
 }: {
   history: Message[]
   question: UserMessage
@@ -419,6 +467,8 @@ export const buildRequestMessages = ({
    * 「带不带工具」是计划层的决定，两处各算一次迟早会不一致。
    */
   hasTools?: boolean
+  /** 世界书运行时状态（驻留/冷却）；不传视为全新 */
+  worldRuntime?: WorldBookRuntime
 }): MessageParam[] => {
   const playerInput = question.content ?? ''
   // 只有客户端搜索模式才允许注入搜索结果；其余模式一律清空
@@ -427,7 +477,11 @@ export const buildRequestMessages = ({
   const questionText =
     prefix !== undefined
       ? (composedText ?? prefix.latestReminder ?? playerInput)
-      : composeTurn(card, playerInput, trigger, env, results, sessionMemory)
+      : composeTurn(card, playerInput, trigger, env, results, sessionMemory, {
+          // 世界书 recent_turns 扫描要用历史；这个参数本来就有
+          history,
+          worldRuntime,
+        })
   return toRequestMessages(
     history,
     question,

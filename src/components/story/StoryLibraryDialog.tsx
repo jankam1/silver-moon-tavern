@@ -18,6 +18,7 @@ import {
 } from './cardTransfer.js'
 import { showToast } from '../base/toastState.js'
 import { CastEditor } from './CastEditor.js'
+import { LongMemoryEditor } from './LongMemoryEditor.js'
 import { PromptEditor } from './PromptEditor.js'
 import { RulesEditor } from './RulesEditor.js'
 import { clearAllStoryData } from './storyLibraryState.js'
@@ -48,6 +49,7 @@ const SECTIONS: { value: StoryEditorSection; label: string }[] = [
   { value: 'rules', label: '规则' },
   { value: 'cast', label: '角色' },
   { value: 'state', label: '状态' },
+  { value: 'memory', label: '长期记忆' },
   { value: 'triggers', label: '触发器' },
   { value: 'saves', label: '存档' },
   { value: 'prompt', label: '系统提示' },
@@ -257,6 +259,9 @@ const StoryLibraryContent = () => {
               ) : null}
               {section === 'state' ? (
                 <StateEditor card={card} onChange={updateActiveStoryCard} />
+              ) : null}
+              {section === 'memory' ? (
+                <LongMemoryEditor card={card} onChange={updateActiveStoryCard} />
               ) : null}
               {section === 'triggers' ? (
                 <TriggerEditor card={card} onChange={updateActiveStoryCard} />

@@ -1,5 +1,11 @@
+import type { Message } from '../chat/types.js'
 import { describeAttitudes } from './state-parse.js'
 import type { StoryCard } from './types.js'
+import {
+  describeSelectedEntries,
+  selectWorldEntries,
+  type WorldBookRuntime,
+} from './worldBook.js'
 
 /**
  * 跑团状态的实时提醒。
@@ -39,6 +45,10 @@ export const WORLD_ENTRY_LIMIT = 2
 
 /**
  * 扫描玩家输入，取出命中的世界书条目。
+ *
+ * 这是**旧接口**，保留给已有的调用方与测试：它只按玩家这一轮的输入做
+ * 关键词匹配，没有驻留/冷却/预算。新的触发引擎在 worldBook.ts 的
+ * selectWorldEntries —— 需要状态机与预算控制时用那个。
  *
  * 命中规则（刻意简单）：
  * - 忽略大小写；
@@ -104,13 +114,20 @@ export const describeWorldEntries = (
  * 生成状态行。没有任何状态时返回空串，调用方就退回原来的提醒文本。
  * 格式刻意保持单行、逗号分隔——和原有的 latest_reminder 风格一致。
  *
- * playerInput 传进来时会顺带做两件事：命中世界书就附上知识块，
- * 在场 NPC 有态度记录就附上态度行。两者都不改变原有单行状态行的形状。
+ * 世界书走新的触发引擎（selectWorldEntries）：需要历史、运行时状态与预算。
+ * 老调用方（只传 playerInput）没有历史可扫，退化成「只看这一轮玩家输入」，
+ * 与旧行为一致。
  */
 export const createStoryReminder = (
   card: StoryCard,
   base: string,
-  playerInput?: string
+  playerInput?: string,
+  options?: {
+    /** 最近的历史消息，用于 recent_turns 匹配范围 */
+    history?: Message[]
+    /** 世界书运行时状态（驻留/冷却） */
+    worldRuntime?: WorldBookRuntime
+  }
 ): string => {
   const { live } = card.state
   const parts: string[] = []
@@ -140,8 +157,13 @@ export const createStoryReminder = (
   if (live.objective) {
     parts.push(`目标：${live.objective}`)
   }
-  // 世界书：命中玩家这轮的输入才注入，不常驻、不堆积
-  const entries = pickWorldEntries(card, playerInput ?? '')
+  // 世界书：走触发引擎，带回驻留/冷却状态与预算截断
+  const selection = selectWorldEntries({
+    card,
+    history: options?.history ?? [],
+    playerInput: playerInput ?? '',
+    runtime: options?.worldRuntime ?? {},
+  })
   // 在场 NPC 的态度：让模型知道该用什么语气演这个人
   const attitudes = describeAttitudes(live, card.state.memory.attitudes, card.cast.npcs)
 
@@ -154,7 +176,7 @@ export const createStoryReminder = (
   if (attitudes) {
     lines.push(attitudes)
   }
-  const knowledge = describeWorldEntries(entries)
+  const knowledge = describeSelectedEntries(selection.entries)
   if (knowledge) {
     lines.push(knowledge)
   }
