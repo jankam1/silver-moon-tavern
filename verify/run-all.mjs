@@ -153,6 +153,12 @@ const SUITES = [
   },
   { name: 'b2', module: 'b2-verify', fn: 'runB2Verify', desc: '触发器与存档' },
   { name: 'branch', module: 'branch-verify', fn: 'runBranchVerify', desc: '分支到新对话' },
+  {
+    name: 'check-preview',
+    module: 'check-preview-verify',
+    fn: 'runCheckPreviewVerify',
+    desc: '判定前透明化预览',
+  },
   { name: 'options', module: 'options-verify', fn: 'runOptionsVerify', desc: '行动选项解析' },
   { name: 'image', module: 'image-verify', fn: 'runImageVerify', desc: '识图多模态链路' },
   { name: 'snippets', module: 'snippets-verify', fn: 'runSnippetsVerify', desc: '提示词片段' },

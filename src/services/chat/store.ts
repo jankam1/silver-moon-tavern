@@ -76,6 +76,7 @@ import {
   snapshotClockTriggers,
   type ClockTriggerState,
 } from '../story/state-parse.js'
+import { appendDeltas, collectDeltas, nextRound } from '../story/stateDelta.js'
 import { saveStoryCard } from '../story/db.js'
 import { invalidateStoryCard } from '../story/cache.js'
 import { createClient } from '../llm/index.js'
@@ -1509,12 +1510,37 @@ const applyStoryMarks = async (
     card.cast.npcs
   )
 
+  /**
+   * 审计日志：对比应用前后的实际状态，只记真正变了的字段。
+   *
+   * 与 applyMarksToCard 里那段是同一套逻辑，但这里不能复用它——
+   * store 走的是「锁定字段 + 已落库卡片」这条路径，中间夹着 filledClockNotices，
+   * 直接调 applyMarksToCard 会把锁定与满格通知都绕过。
+   */
+  const log = card.state.deltaLog ?? []
+  const npcNames: Record<string, string> = {}
+  for (const npc of card.cast.npcs) {
+    npcNames[npc.id] = npc.name || npc.id
+  }
+  const deltas = collectDeltas({
+    round: nextRound(log),
+    before: card.state.live,
+    after: clockResult.live,
+    clocks: card.events.clocks,
+    attitudesBefore: card.state.memory.attitudes,
+    attitudesAfter: attitudeResult.attitudes,
+    npcNames,
+    reasons: { ...stateResult.reasons, ...clockResult.reasons, ...attitudeResult.reasons },
+    now: Date.now(),
+  })
+
   const nextCard: StoryCard = {
     ...card,
     state: {
       ...card.state,
       live: clockResult.live,
       memory: { ...card.state.memory, attitudes: attitudeResult.attitudes },
+      deltaLog: appendDeltas(log, deltas),
     },
   }
 
@@ -1524,6 +1550,11 @@ const applyStoryMarks = async (
     clockResult.applied.length > 0 ||
     attitudeResult.applied.length > 0
   ) {
+    // 解析失败的标记在这里留痕：它们不会中断渲染，但必须能查
+    for (const warning of parsed.warnings) {
+      // eslint-disable-next-line no-console
+      console.warn(`[story] ${warning.mark} 标记解析失败：${warning.message}`, warning.raw)
+    }
     try {
       await saveStoryCard(await db.openChatDB(), nextCard)
       invalidateStoryCard(nextCard.id)
@@ -1661,7 +1692,9 @@ export const clearPendingCheck = (sessionId: string) => {
 export const continueAfterCheck = (
   sessionId: string,
   checkLine: string,
-  playerInput: string
+  playerInput: string,
+  /** 面板算好的完整公式；附在检定行之后，让模型看到加值来源 */
+  formula?: string
 ): boolean => {
   if (get().importingHistory || deletingSessions.has(sessionId)) {
     return false
@@ -1683,7 +1716,9 @@ export const continueAfterCheck = (
   const question: UserMessage = {
     id: createId(),
     role: 'user',
-    content: `${checkLine}\n\n【玩家】${playerInput}`,
+    // 公式用括号单独一行：第一行的【检定】格式不变（模型认的是它），
+    // 括号里那行只负责告诉它 +4 是哪几项加起来的
+    content: `${checkLine}${formula ? `\n（${formula}）` : ''}\n\n【玩家】${playerInput}`,
     files: [],
     createdAt: now,
   }
@@ -2404,6 +2439,19 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               // 见过标记开头（含未闭合）也记一笔：区分「没写标记」与「写了但没闭合」
               trace.marker({ seen: scanner.pending })
               if (hit) {
+                /**
+                 * 先应用这一段再中断。
+                 *
+                 * 命中判定时当前 delta 还没进 reply——上面的顺序是
+                 * 「先扫描、后 applyEvent」。直接 break 会把这整块文本丢掉，
+                 * 而模型经常把 [[state: hp-3]] 和 [[check:...]] 写在同一个
+                 * delta 里（短回复尤其如此）。丢掉就等于状态变化凭空消失，
+                 * 而且正文里那半句也跟着没了。
+                 *
+                 * 应用完再 abort：reply 里保有完整标记，后面的
+                 * settleCheckReply 才解析得到 state / clock。
+                 */
+                reply = applyEvent(reply, event, Date.now(), blockIndexes)
                 checkHit = hit
                 trace.marker({ hit: scanner.text.slice(scanner.markerIndex) })
                 trace.abort('check')

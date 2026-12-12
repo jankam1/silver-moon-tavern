@@ -8,14 +8,13 @@ import {
 } from '../../services/chat/store.js'
 import { getCachedStoryCard, loadStoryCardIntoCache } from '../../services/story/cache.js'
 import {
-  attrLabel,
-  attrModifier,
   diceSpec,
   formatCheckLine,
   parseCheck,
   resolveCheck,
 } from '../../services/story/check.js'
 import { extractPlayerInput } from '../../services/story/checkFlow.js'
+import { previewCheck, type CheckPreview } from '../../services/story/checkPreview.js'
 import { reportGate } from '../../services/story/debugTrace.js'
 import type { StoryCard } from '../../services/story/types.js'
 import { CheckDice } from './DicePanel.js'
@@ -46,6 +45,8 @@ export const CheckGate = ({ sessionId }: { sessionId: string }) => {
     playerInput: string
     sides: number
     count: number
+    /** 判定前的透明化预览；面板据此显示明细与成功率 */
+    preview: CheckPreview
     /** 解析好的判定本身，回填行要用它算档位 */
     check: { attribute: string; difficulty: number | null }
   } | null>(null)
@@ -122,15 +123,26 @@ export const CheckGate = ({ sessionId }: { sessionId: string }) => {
       // 骰子规格由规则集决定：轻规则是 2d6，其余是单颗 d20。
       // 早先这里只传了 sides，轻规则会退化成掷一颗 d6。
       const spec = diceSpec(resolved)
+      /**
+       * 判定前先把账算清：基础属性 + 装备/技能的临时修正。
+       *
+       * modifier 用 preview 的合计，而不是 attrModifier——面板显示多少，
+       * 回填行就必须写多少，否则玩家会看到两个数对不上。
+       */
+      const preview = previewCheck(resolved, {
+        attribute: parsed.attribute,
+        difficulty: parsed.difficulty,
+      })
       const next = {
-        attributeLabel: attrLabel(resolved, parsed.attribute),
-        modifier: attrModifier(resolved, parsed.attribute),
+        attributeLabel: preview.attributeLabel,
+        modifier: preview.modifier,
         // 轻规则不用 DC，面板与结算都不该再显示难度
         difficulty: spec.count > 1 ? null : parsed.difficulty,
         action: parsed.action,
         playerInput,
         sides: spec.sides,
         count: spec.count,
+        preview,
         check: { attribute: parsed.attribute, difficulty: parsed.difficulty },
       }
       // 先亮预兆，停顿后再弹面板。用同一个 effect 内的定时器，
@@ -177,12 +189,14 @@ export const CheckGate = ({ sessionId }: { sessionId: string }) => {
       sides={pending.sides}
       count={pending.count}
       playerInput={pending.playerInput}
-      onConfirm={({ natural, values }) => {
+      preview={pending.preview}
+      onConfirm={({ natural, values, formula }) => {
         // 回填行统一由 check.ts 生成：轻规则要带档位名与效果，
         // 只给「成功/失败」会把 7–9 那一档吞掉。
-        const outcome = resolveCheck(card, pending.check, natural, values)
+        // 修正值用面板算好的合计（含装备/技能），保证与玩家看到的数一致。
+        const outcome = resolveCheck(card, pending.check, natural, values, pending.modifier)
         const line = formatCheckLine(card, pending.check, outcome, pending.sides)
-        const ok = continueAfterCheck(sessionId, line, pending.playerInput)
+        const ok = continueAfterCheck(sessionId, line, pending.playerInput, formula)
         if (!ok) {
           // 继续失败时不能静默：面板关掉但消息没写进去，玩家会以为卡住了
           // eslint-disable-next-line no-console

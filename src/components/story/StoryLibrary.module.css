@@ -987,6 +987,49 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+/*
+ * 判定前的透明化明细。
+ *
+ * 左边是来源、右边是数值，两列对齐——玩家要能一眼看出
+ * 「这个 +4 里哪一分是装备给的」，而不是只看到一个总数。
+ */
+.diceBreakdown {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background-color: var(--dsw-alias-bg-skeleton);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.diceBreakdownRow {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.diceBreakdownLabel {
+  flex-shrink: 0;
+  width: 40px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.diceBreakdownValue {
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  word-break: break-word;
+}
+
+.diceBreakdownNote {
+  margin-left: 6px;
+  color: var(--dsw-alias-label-tertiary);
+  font-style: normal;
+}
+
 .diceFace {
   display: flex;
   align-items: center;

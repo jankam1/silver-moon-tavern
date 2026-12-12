@@ -3,9 +3,15 @@ import { getVisibleMessages } from '../../services/chat/branches.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { getCachedStoryCard, loadStoryCardIntoCache } from '../../services/story/cache.js'
 import { attitudeLabel } from '../../services/story/state-parse.js'
+import {
+  recentDeltas,
+  type StateDeltaEntry,
+  type StateDeltaType,
+} from '../../services/story/stateDelta.js'
 import type { Session } from '../../services/chat/types.js'
 import type { StoryCard } from '../../services/story/types.js'
 import { setStatusBarVisible, useSettings } from '../../services/settings.js'
+import { Modal } from '../base/Modal.js'
 import styles from './StatusBar.module.css'
 
 /**
@@ -71,6 +77,17 @@ export const StatusBar = ({ session }: { session: Session }) => {
   const [flashes, setFlashes] = useState<Flash[]>([])
   /** 正在提示的态度变化 */
   const [attitudeNotice, setAttitudeNotice] = useState<string | null>(null)
+  /**
+   * 正在查看变动历史的字段。
+   *
+   * 点状态条上任意一项，弹出它最近几条变化——这是「这个数字为什么变成这样」
+   * 的唯一入口：日志本身不在正文里，也不该挤进 24px 的一行。
+   */
+  const [history, setHistory] = useState<{
+    title: string
+    type: StateDeltaType
+    key: string
+  } | null>(null)
 
   /**
    * 上一版可比较的状态。
@@ -192,12 +209,28 @@ export const StatusBar = ({ session }: { session: Session }) => {
   const clockFilled = clock ? (live.clockProgress[clock.id] ?? clock.filled) : 0
   const flashOf = (key: string) => flashes.find((item) => item.key === key)
 
-  const parts: { key: string; text: string; tone?: 'warn' | 'dim'; flashKey?: string }[] = []
+  const parts: {
+    key: string
+    text: string
+    tone?: 'warn' | 'dim'
+    flashKey?: string
+    /** 点击查看变动历史时用；没有的类型（如纯文本时间）不可点 */
+    delta?: { type: StateDeltaType; key: string; title: string }
+  }[] = []
   if (live.time) {
-    parts.push({ key: 'time', text: live.time, tone: 'dim' })
+    parts.push({
+      key: 'time',
+      text: live.time,
+      tone: 'dim',
+      delta: { type: 'text', key: 'time', title: live.time },
+    })
   }
   if (live.place) {
-    parts.push({ key: 'place', text: live.place })
+    parts.push({
+      key: 'place',
+      text: live.place,
+      delta: { type: 'text', key: 'place', title: live.place },
+    })
   }
   if (main) {
     const ratio = main.max > 0 ? main.value / main.max : 1
@@ -206,6 +239,7 @@ export const StatusBar = ({ session }: { session: Session }) => {
       text: `${main.label} ${main.value}/${main.max}`,
       tone: ratio <= 0.25 ? 'warn' : undefined,
       flashKey: 'gauge:' + main.key,
+      delta: { type: 'gauge', key: main.key, title: main.label },
     })
   }
   if (clock) {
@@ -213,6 +247,7 @@ export const StatusBar = ({ session }: { session: Session }) => {
       key: 'clock',
       text: `${clock.name} ${clockFilled}/${clock.total}`,
       flashKey: 'clock:' + clock.id,
+      delta: { type: 'clock', key: clock.id, title: clock.name },
     })
   }
 
@@ -233,10 +268,27 @@ export const StatusBar = ({ session }: { session: Session }) => {
           const flash = part.flashKey ? flashOf(part.flashKey) : undefined
           const valueClass = part.tone === 'warn' ? styles.warn : part.tone === 'dim' ? styles.dim : undefined
           const flashClass = flash ? (flash.dir === 'up' ? styles.flashUp : styles.flashDown) : undefined
-          return (
-            <span key={part.key} className={styles.item}>
+          const body = (
+            <>
               {index > 0 ? <span className={styles.sep}>·</span> : null}
               <span className={clsxMaybe(valueClass, flashClass)}>{part.text}</span>
+            </>
+          )
+          // 有对应日志类型的项做成按钮：点开看最近 5 条变动
+          const delta = part.delta
+          return delta ? (
+            <button
+              key={part.key}
+              type="button"
+              className={styles.itemButton}
+              title="查看变动历史"
+              onClick={() => setHistory(delta)}
+            >
+              {body}
+            </button>
+          ) : (
+            <span key={part.key} className={styles.item}>
+              {body}
             </span>
           )
         })}
@@ -249,9 +301,54 @@ export const StatusBar = ({ session }: { session: Session }) => {
           ×
         </button>
       </div>
+      {history ? (
+        <DeltaHistory
+          title={history.title}
+          entries={recentDeltas(card.state.deltaLog, history.type, history.key)}
+          onClose={() => setHistory(null)}
+        />
+      ) : null}
     </div>
   )
 }
+
+/**
+ * 变动历史弹窗。
+ *
+ * 只列最近 5 条：再往前翻对「刚才那下扣了谁的血」没有帮助，
+ * 反而会让人以为状态是慢慢漂移过去的。
+ */
+const DeltaHistory = ({
+  title,
+  entries,
+  onClose,
+}: {
+  title: string
+  entries: StateDeltaEntry[]
+  onClose: () => void
+}) => (
+  <Modal title={`${title} · 变动记录`} closable onClose={onClose}>
+    {entries.length === 0 ? (
+      <div className={styles.historyEmpty}>还没有变动记录</div>
+    ) : (
+      <ul className={styles.historyList}>
+        {entries.map((entry) => (
+          <li key={`${entry.round}-${entry.type}-${entry.key}-${entry.at}`} className={styles.historyItem}>
+            <span className={styles.historyRound}>第 {entry.round} 轮</span>
+            <span className={styles.historyChange}>
+              {formatValue(entry.oldValue)} → {formatValue(entry.newValue)}
+            </span>
+            {entry.reason ? <span className={styles.historyReason}>{entry.reason}</span> : null}
+          </li>
+        ))}
+      </ul>
+    )}
+  </Modal>
+)
+
+/** 日志里的值可能是数字或文本，统一成可读字符串。 */
+const formatValue = (value: number | string | null): string =>
+  value === null ? '—' : String(value)
 
 /** class 拼接：两个都可能为空，避免引入额外依赖。 */
 const clsxMaybe = (...values: (string | undefined)[]): string =>

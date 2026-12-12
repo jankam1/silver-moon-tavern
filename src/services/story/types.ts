@@ -10,6 +10,8 @@
  * 本文件只有类型与常量，不引入任何运行时依赖，可在纯类型环境中直接引用。
  */
 
+import type { StateDeltaEntry } from './stateDelta.js'
+
 /**
  * 故事卡结构版本；模块字段增删时递增，读入旧存档时据此判断是否需要迁移。
  *
@@ -358,6 +360,13 @@ export type Memory = {
 export type StateModule = {
   live: LiveState
   memory: Memory
+  /**
+   * 变动审计日志：每次状态结算后追加，供状态条点击查看。
+   *
+   * 缺省为 undefined（老卡不需要迁移），读取方一律用 `?? []`。
+   * 它不参与请求组装，只是给玩家核对「这个数字是怎么变的」。
+   */
+  deltaLog?: StateDeltaEntry[]
 }
 
 // ---------------------------------------------------------------- 叙事

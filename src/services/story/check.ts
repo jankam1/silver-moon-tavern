@@ -253,9 +253,17 @@ export const resolveCheck = (
   card: StoryCard,
   check: { attribute: string; difficulty: number | null },
   natural: number,
-  dice: number[] = [natural]
+  dice: number[] = [natural],
+  /**
+   * 修正值覆盖。
+   *
+   * 默认走 attrModifier（只有属性本身）。判定面板会把装备与技能的临时修正
+   * 一起算进去，那种情况下必须把合计值传进来——否则面板显示 +4、
+   * 回填行写 +3，玩家看到两个数对不上，会怀疑判定被动了手脚。
+   */
+  modifierOverride?: number
 ): CheckOutcome => {
-  const modifier = attrModifier(card, check.attribute)
+  const modifier = modifierOverride ?? attrModifier(card, check.attribute)
   const total = natural + modifier
   const isCritSuccess = card.rules.crits.success.includes(natural)
   const isCritFailure = card.rules.crits.failure.includes(natural)

@@ -20,6 +20,7 @@ import {
   pickNewlyFilledClocks,
   snapshotClockTriggers,
 } from '../../src/services/story/state-parse.js'
+import { recentDeltas } from '../../src/services/story/stateDelta.js'
 import type { Clock, StoryCard } from '../../src/services/story/types.js'
 
 export type CheckResult = { name: string; ok: boolean; detail: string }
@@ -322,6 +323,151 @@ export const runStateVerify = async (): Promise<CheckResult[]> => {
     '他退开半步。\n\n[[attitude: 老邢+2]]'
   )
   check('整卡：正文干净', !withAtt.text.includes('[['), withAtt.text)
+
+  // ==================== 容错：全角/半角混用 ====================
+  //
+  // 中文输入法下模型经常打出全角＝＋－｜，旧解析器只认半角，
+  // 整条标记会被静默丢掉——玩家看到「写了却没生效」，没有任何报错。
+  const fullWidth = parseStateInner('hp－5', gaugeKeys)
+  check('全角：hp－5 能解析', fullWidth?.kind === 'delta' && fullWidth.delta === -5, JSON.stringify(fullWidth))
+  const fullWidthSet = parseStateInner('hp＝１８', gaugeKeys)
+  check(
+    '全角：hp＝１８（全角数字）能解析',
+    fullWidthSet?.kind === 'set' && fullWidthSet.value === 18,
+    JSON.stringify(fullWidthSet)
+  )
+  const fullWidthPlus = parseStateInner('hp＋2', gaugeKeys)
+  check('全角：hp＋2 能解析', fullWidthPlus?.kind === 'delta' && fullWidthPlus.delta === 2)
+  const mixedClock = parseClockInner('刺客逼近＋1')
+  check('全角：时钟推进能解析', mixedClock?.delta === 1, JSON.stringify(mixedClock))
+  const mixedAttitude = parseAttitudeInner('老邢＋1')
+  check('全角：态度变化能解析', mixedAttitude?.delta === 1 && mixedAttitude.who === '老邢')
+
+  // 前后空格容错
+  const spaced = parseStateInner('   hp - 5   ', gaugeKeys)
+  check('空格：前后与运算符周围有空格也能解析', spaced?.kind === 'delta' && spaced.delta === -5, JSON.stringify(spaced))
+  const spacedSet = parseStateInner(' hp = 7 ', gaugeKeys)
+  check('空格：设定值带空格能解析', spacedSet?.kind === 'set' && spacedSet.value === 7)
+  const spacedTime = parseStateInner(' time = 第四日 ', gaugeKeys)
+  check('空格：文本字段带空格能解析', spacedTime?.kind === 'text' && spacedTime.value === '第四日')
+
+  // ==================== 容错：缺失右括号 ====================
+  //
+  // 模型写断了、或者忘了 ]]：旧实现会把「标记起点到全文末尾」都吞掉，
+  // 后面半屏叙事一起消失。现在按行尾闭合，下一行正文必须保留。
+  const unclosedLine = parseMarks('他停住。\n[[state: hp-3\n门外的脚步声近了。', gaugeKeys)
+  check('未闭合：仍能解析出变更', unclosedLine.states.length === 1, String(unclosedLine.states.length))
+  check('未闭合：标记被识别为未闭合', unclosedLine.hasUnclosed === true)
+  check(
+    '未闭合：下一行正文保留（不吞掉后续叙事）',
+    unclosedLine.text.includes('门外的脚步声近了'),
+    JSON.stringify(unclosedLine.text)
+  )
+  check('未闭合：正文里没有残留标记', !unclosedLine.text.includes('[['), unclosedLine.text)
+  check('未闭合：记录了警告', unclosedLine.warnings.length >= 1, String(unclosedLine.warnings.length))
+
+  // 跨行的 ]] 属于别处：不能把中间那段正文当标记内部
+  const crossLine = parseMarks('[[state: hp-1\n中间这段是正文]]\n', gaugeKeys)
+  check(
+    '未闭合：跨行的 ]] 不被误当成闭合',
+    crossLine.text.includes('中间这段是正文'),
+    JSON.stringify(crossLine.text)
+  )
+
+  // ==================== 容错：多标签同行 ====================
+  const sameLine = parseMarks('[[state: hp-2]][[clock: 刺客逼近+1]][[attitude: 老邢+1]]', gaugeKeys)
+  check('同行：解析出 3 条不同类型', sameLine.states.length === 1 && sameLine.clocks.length === 1 && sameLine.attitudes.length === 1, JSON.stringify({
+    s: sameLine.states.length,
+    c: sameLine.clocks.length,
+    a: sameLine.attitudes.length,
+  }))
+  check('同行：正文被清空', sameLine.text === '', JSON.stringify(sameLine.text))
+
+  const sameLineText = parseMarks('他退开。[[state: hp-1]] 门开着。', gaugeKeys)
+  check(
+    '同行：标记夹在正文中间也能摘干净',
+    sameLineText.text === '他退开。 门开着。',
+    JSON.stringify(sameLineText.text)
+  )
+
+  const twoStatesOneLine = parseMarks('[[state: hp-1]][[state: sanity-2]]', gaugeKeys)
+  check('同行：两个同类型标记都生效', twoStatesOneLine.states.length === 2, String(twoStatesOneLine.states.length))
+
+  // ==================== 容错：非法键与 NaN ====================
+  const warnings: string[] = []
+  const unknownKey = parseStateInner('luck-5', gaugeKeys, (w) => warnings.push(w.message))
+  check('非法：未知键返回 null', unknownKey === null)
+  check('非法：未知键留下警告', warnings.some((text) => text.includes('未知')), warnings.join(' | '))
+
+  const nanDelta = parseStateInner('hp-abc', gaugeKeys)
+  check('非法：非数字增量被拒绝', nanDelta === null)
+
+  const nanSet = parseStateInner('hp=NaN', gaugeKeys)
+  check('非法：NaN 设定被拒绝', nanSet === null)
+
+  // 小数：模型偶尔写 hp-2.5，不该整条丢掉
+  const decimal = parseStateInner('hp-2.5', gaugeKeys)
+  check('非法：小数增量能解析（不再整条丢弃）', decimal?.kind === 'delta' && decimal.delta === -2.5, JSON.stringify(decimal))
+
+  // 越界：钳制到 0..max，并记下钳制原因
+  const clampDown = applyStateChanges(makeCard().state.live, [{ kind: 'delta', key: 'hp', delta: -999 }])
+  check('越界：扣到 0 以下被钳制为 0', clampDown.live.gauges[0].value === 0, String(clampDown.live.gauges[0].value))
+  check(
+    '越界：钳制原因写进 reasons',
+    String(clampDown.reasons['gauge:hp']).includes('钳制'),
+    String(clampDown.reasons['gauge:hp'])
+  )
+  const clampUp = applyStateChanges(makeCard().state.live, [{ kind: 'delta', key: 'hp', delta: 999 }])
+  check('越界：加到上限以上被钳制为 max', clampUp.live.gauges[0].value === 20, String(clampUp.live.gauges[0].value))
+
+  const clampSet = applyStateChanges(makeCard().state.live, [{ kind: 'set', key: 'hp', value: 999 }])
+  check('越界：设定值超上限被钳制', clampSet.live.gauges[0].value === 20)
+
+  // NaN 变更必须跳过，且不能把值写成 0
+  const nanChange = applyStateChanges(makeCard().state.live, [{ kind: 'delta', key: 'hp', delta: Number.NaN }])
+  check('越界：NaN 变更被跳过', nanChange.live.gauges[0].value === 20, String(nanChange.live.gauges[0].value))
+  check('越界：NaN 变更不计入 applied', nanChange.applied.length === 0)
+
+  // 时钟越界
+  const clockOver = applyClockChanges(
+    makeCard().state.live,
+    makeCard().events.clocks,
+    [{ name: '刺客逼近', delta: 99 }]
+  )
+  check('越界：时钟推进钳制到 total', clockOver.live.clockProgress.c1 === 4, String(clockOver.live.clockProgress.c1))
+  check('越界：时钟原因写进 reasons', String(clockOver.reasons.c1).includes('钳制'), String(clockOver.reasons.c1))
+
+  // ==================== 审计日志 ====================
+  const logCard = makeCard()
+  const first = applyMarksToCard(logCard, '他退开。\n\n[[state: hp-3]]\n\n[[clock: 刺客逼近+1]]', 1000)
+  check('日志：产生 2 条记录', first.deltas.length === 2, String(first.deltas.length))
+  check('日志：轮次从 1 开始', first.deltas[0].round === 1, String(first.deltas[0].round))
+  check('日志：记录旧值与新值', first.deltas[0].oldValue === 20 && first.deltas[0].newValue === 17, JSON.stringify(first.deltas[0]))
+  check('日志：带 reason', String(first.deltas[0].reason).includes('hp'), String(first.deltas[0].reason))
+  check(
+    '日志：写进 card.state.deltaLog',
+    (first.card.state.deltaLog ?? []).length === 2,
+    String((first.card.state.deltaLog ?? []).length)
+  )
+
+  const second = applyMarksToCard(first.card, '又是一下。\n\n[[state: hp-2]]', 2000)
+  check('日志：第二轮轮次递增', second.deltas[0].round === 2, String(second.deltas[0].round))
+  check(
+    '日志：累计保留历史',
+    (second.card.state.deltaLog ?? []).length === 3,
+    String((second.card.state.deltaLog ?? []).length)
+  )
+
+  // 没有实际变化时不该写日志
+  const noChange = applyMarksToCard(logCard, '什么也没发生。', 3000)
+  check('日志：没有变更就不产生记录', noChange.deltas.length === 0)
+
+  // 最近 N 条
+  const log = second.card.state.deltaLog ?? []
+  const recent = recentDeltas(log, 'gauge', 'hp', 5)
+  check('日志：recentDeltas 取到 hp 的记录', recent.length === 2, String(recent.length))
+  check('日志：recentDeltas 最新的在最后', recent.at(-1)?.round === 2, String(recent.at(-1)?.round))
+  check('日志：recentDeltas 忽略其它字段', recentDeltas(log, 'gauge', 'sanity').length === 0)
 
   return results
 }

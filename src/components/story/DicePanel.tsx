@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { roll } from '../../services/dice/index.js'
+import { describeFormula, type CheckPreview } from '../../services/story/checkPreview.js'
 import styles from './StoryLibrary.module.css'
+
+/** 带符号的数值文本；+3 / -1 / 0 统一成一个写法。 */
+const signed = (value: number): string => (value >= 0 ? `+${value}` : `${value}`)
 
 /** 跳数动画的时长与帧间隔：约 30 帧，够看出「在转」，又不至于让人等。 */
 const TUMBLE_MS = 520
@@ -34,8 +38,21 @@ export type CheckDiceProps = {
   count?: number
   /** 玩家原输入，用于回填 */
   playerInput: string
+  /**
+   * 判定前的透明化预览：基础属性、临时修正、目标线、成功率。
+   *
+   * 给了就渲染明细区；不给时退回只显示一行「属性 +N」的旧形态，
+   * 自由掷骰等场景不需要它。
+   */
+  preview?: CheckPreview
   /** 掷骰并确认后回调；values 是逐颗点数，单骰时只有一颗 */
-  onConfirm: (result: { natural: number; line: string; values: number[] }) => void
+  onConfirm: (result: {
+    natural: number
+    line: string
+    values: number[]
+    /** 完整计算过程，由 preview 生成；没有 preview 时为空 */
+    formula?: string
+  }) => void
   /** 放弃这次判定 */
   onCancel: () => void
 }
@@ -51,6 +68,7 @@ export const CheckDice = ({
   sides = 20,
   count = 1,
   playerInput,
+  preview,
   onConfirm,
   onCancel,
 }: CheckDiceProps) => {
@@ -141,6 +159,9 @@ export const CheckDice = ({
                   natural,
                   line: `【检定】${rollText} ${sign}${Math.abs(modifier)} ${attributeLabel} = ${total}${dc}${verdict ? ` → ${verdict}` : ''}`,
                   values,
+                  // 完整公式只在有预览时给：它带装备/技能来源，
+                  // 模型据此知道 +4 是「敏捷 +3、斗篷 +1」，不会自己编理由
+                  formula: preview ? describeFormula(preview, natural, total ?? 0) : undefined,
                 })
               }}
             >
@@ -162,6 +183,62 @@ export const CheckDice = ({
               ? ` · ${diceLabel} 加修正`
               : ''}
         </div>
+        {/* 判定前的透明化：把「为什么是这个修正」摊开，而不是甩一个 +3 */}
+        {preview ? (
+          <div className={styles.diceBreakdown}>
+            <div className={styles.diceBreakdownRow}>
+              <span className={styles.diceBreakdownLabel}>基础</span>
+              <span className={styles.diceBreakdownValue}>
+                {preview.attributeLabel} {preview.attributeValue}
+                {preview.count === 1 ? ` → ${signed(preview.attributeModifier)}` : ''}
+              </span>
+            </div>
+            {preview.extras.map((extra) => (
+              <div key={extra.kind + extra.label} className={styles.diceBreakdownRow}>
+                <span className={styles.diceBreakdownLabel}>
+                  {extra.kind === 'equipment' ? '装备' : '技能'}
+                </span>
+                <span className={styles.diceBreakdownValue}>
+                  {extra.label} {signed(extra.value)}
+                  {extra.note ? <em className={styles.diceBreakdownNote}>{extra.note}</em> : null}
+                </span>
+              </div>
+            ))}
+            <div className={styles.diceBreakdownRow}>
+              <span className={styles.diceBreakdownLabel}>合计</span>
+              <span className={styles.diceBreakdownValue}>
+                {signed(preview.modifier)}
+                {preview.target !== null ? ` · 目标 DC${preview.target}` : ''}
+              </span>
+            </div>
+            {/* 轻规则没有 DC，列出档位门槛，玩家才知道 7-9 那一档存在 */}
+            {preview.bands.length > 0 ? (
+              <div className={styles.diceBreakdownRow}>
+                <span className={styles.diceBreakdownLabel}>档位</span>
+                <span className={styles.diceBreakdownValue}>
+                  {preview.bands
+                    .map((band) =>
+                      band.min === null
+                        ? `${band.max} 及以下 ${band.label}`
+                        : band.max === null
+                          ? `${band.min}+ ${band.label}`
+                          : `${band.min}-${band.max} ${band.label}`
+                    )
+                    .join(' · ')}
+                </span>
+              </div>
+            ) : null}
+            {preview.successRate !== null ? (
+              <div className={styles.diceBreakdownRow}>
+                <span className={styles.diceBreakdownLabel}>成功率</span>
+                <span className={styles.diceBreakdownValue}>
+                  {Math.round(preview.successRate * 100)}%
+                  <em className={styles.diceBreakdownNote}>{preview.rateNote}</em>
+                </span>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         <div
           className={clsxDice(
             styles.diceFace,

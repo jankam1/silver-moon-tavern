@@ -84,11 +84,18 @@ export const buildCheckUserMessage = (
   natural: number,
   playerInput: string,
   sides = 20,
-  dice: number[] = [natural]
+  dice: number[] = [natural],
+  /** 面板算好的修正合计（含装备/技能）；不传则只用属性本身 */
+  modifier?: number,
+  /** 面板算好的完整公式，附在检定行之后给模型看 */
+  formula?: string
 ): { content: string; line: string; outcome: ReturnType<typeof resolveCheck> } => {
-  const outcome = resolveCheck(card, pending.check, natural, dice)
+  const outcome = resolveCheck(card, pending.check, natural, dice, modifier)
   const line = formatCheckLine(card, pending.check, outcome, sides)
-  const content = `${line}\n\n【玩家】${playerInput}`
+  // 公式单独一行、用括号包住：它是给人看的计算过程，
+  // 不改变第一行的格式（模型认的就是那一行），但能防止它自己编加值来源。
+  const detail = formula ? `\n（${formula}）` : ''
+  const content = `${line}${detail}\n\n【玩家】${playerInput}`
   return { content, line, outcome }
 }
 

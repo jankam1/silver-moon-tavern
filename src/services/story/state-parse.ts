@@ -1,3 +1,11 @@
+import {
+  appendDeltas,
+  collectDeltas,
+  deltasOf,
+  nextRound,
+  type StateDeltaEntry,
+} from './stateDelta.js'
+import { normalizeMarkInner, parseNumber } from './textNormalize.js'
 import type { Clock, LiveState, StateModule, StoryCard } from './types.js'
 
 /**
@@ -16,6 +24,10 @@ import type { Clock, LiveState, StateModule, StoryCard } from './types.js'
  *   [[state: present=沈砚、莉安]] 在场角色（顿号或逗号分隔，空值清空）
  *   [[clock: 刺客逼近+1]]       时钟推进
  *   [[clock: 刺客逼近=3]]       直接设定格数
+ *
+ * 容错（2024 修订）：全角/半角分隔符混用、标记前后空格、缺失右括号时
+ * 按行尾闭合。解析不出的标记会被摘掉并记一条警告，但**绝不抛异常**——
+ * 它跑在流式渲染路径上，一次抛错会让整条回复变成错误。
  */
 
 const STATE_START = '[[state:'
@@ -52,6 +64,14 @@ export const ATTITUDE_MAX = 3
 /** 任意标记（含未闭合）的位置信息。 */
 type Found = { start: number; end: number; closed: boolean; inner: string }
 
+/**
+ * 找标记，并在缺失右括号时按行尾自动闭合。
+ *
+ * 模型写到一半断流、或者干脆忘了写 `]]`，旧实现会把「标记起点到全文末尾」
+ * 整段当成标记内部，于是后面所有正文都被吞掉。这里改成：
+ * 找不到 `]]` 时，只在**当前这一行**范围内取内容，行尾即视为闭合点。
+ * 下一行的正文原样保留，玩家至少不会因为一个漏括号丢掉半屏叙事。
+ */
 const findMark = (text: string, startMark: string): Found | null => {
   const start = text.indexOf(startMark)
   if (start === -1) {
@@ -59,20 +79,51 @@ const findMark = (text: string, startMark: string): Found | null => {
   }
   const innerStart = start + startMark.length
   const end = text.indexOf(MARK_END, innerStart)
-  if (end === -1) {
-    return { start, end: text.length, closed: false, inner: text.slice(innerStart) }
+  if (end !== -1) {
+    // 右括号必须在同一行内，跨行的 `]]` 多半是另一处标记的收尾
+    const newline = text.indexOf('\n', innerStart)
+    if (newline === -1 || end < newline) {
+      return { start, end: end + MARK_END.length, closed: true, inner: text.slice(innerStart, end) }
+    }
   }
-  return { start, end: end + MARK_END.length, closed: true, inner: text.slice(innerStart, end) }
+  // 未闭合：截到行尾（含），把这一行的内容当标记内部
+  const newline = text.indexOf('\n', innerStart)
+  const lineEnd = newline === -1 ? text.length : newline
+  return { start, end: lineEnd, closed: false, inner: text.slice(innerStart, lineEnd) }
 }
+
+/** 一条解析警告：不进正文，只给调用方记日志与调试面板用。 */
+export type ParseWarning = {
+  /** 哪一类标记 */
+  mark: 'state' | 'clock' | 'attitude'
+  /** 模型写的原始内容（已归一化前的原文） */
+  raw: string
+  /** 人话原因 */
+  message: string
+}
+
+/** 解析时可选的警告收集器。 */
+export type WarnSink = (warning: ParseWarning) => void
 
 /**
  * 解析一条 [[state: ...]] 的内容。
  *
  * 键名只认已知字段与对应数值条（gauge key），
- * 认不出来的直接返回 null——宁可忽略，也不要往卡里写垃圾。
+ * 认不出来的返回 null 并通过 warn 说明原因——宁可忽略，也不要往卡里写垃圾。
+ *
+ * 归一化在入口做一次：全角＝＋－｜与半角混写是模型最常见的失误，
+ * 不归一的话整条标记会被静默丢掉。
  */
-export const parseStateInner = (inner: string, gaugeKeys: string[]): StateChange | null => {
-  const text = inner.trim()
+export const parseStateInner = (
+  inner: string,
+  gaugeKeys: string[],
+  warn?: WarnSink
+): StateChange | null => {
+  const raw = inner.trim()
+  if (!raw) {
+    return null
+  }
+  const text = normalizeMarkInner(raw).trim()
   if (!text) {
     return null
   }
@@ -88,54 +139,89 @@ export const parseStateInner = (inner: string, gaugeKeys: string[]): StateChange
   }
 
   // 文本字段：time / place / objective，用 = 赋值，值里可以含等号之后的一切
-  for (const key of ['time', 'place', 'objective'] as const) {
-    const prefix = `${key}=`
-    if (text.toLowerCase().startsWith(prefix)) {
-      const value = text.slice(prefix.length).trim()
-      return value ? { kind: 'text', key, value } : null
+  //
+  // 等号两侧允许空格：模型写「time = 第四日」和「time=第四日」的频次差不多。
+  const textMatch = /^(time|place|objective)\s*=\s*([\s\S]*)$/i.exec(text)
+  if (textMatch) {
+    const key = textMatch[1].toLowerCase() as 'time' | 'place' | 'objective'
+    const value = textMatch[2].trim()
+    if (!value) {
+      warn?.({ mark: 'state', raw, message: `${key} 的值为空，已跳过` })
+      return null
     }
+    return { kind: 'text', key, value }
   }
 
   // 数值条：key±N 或 key=N
-  const deltaMatch = /^([A-Za-z_][\w]*)\s*([+-])\s*(\d+)$/.exec(text)
+  //
+  // 数字段放宽成「可选小数」：模型偶尔写 hp-2.5，旧正则要求纯整数，
+  // 整条标记会被丢掉，玩家看到的是「明明写了却没扣血」。
+  const deltaMatch = /^([A-Za-z_][\w]*)\s*([+-])\s*(\d+(?:\.\d+)?)$/.exec(text)
   if (deltaMatch) {
     const key = deltaMatch[1].toLowerCase()
     if (!gaugeKeys.includes(key)) {
+      warn?.({ mark: 'state', raw, message: `未知的数值键「${key}」，已跳过` })
       return null
     }
-    const delta = Number(deltaMatch[3]) * (deltaMatch[2] === '-' ? -1 : 1)
-    return { kind: 'delta', key, delta }
+    const magnitude = parseNumber(deltaMatch[3])
+    if (magnitude === null) {
+      warn?.({ mark: 'state', raw, message: `增量不是合法数字「${deltaMatch[3]}」，已跳过` })
+      return null
+    }
+    return { kind: 'delta', key, delta: magnitude * (deltaMatch[2] === '-' ? -1 : 1) }
   }
 
-  const setMatch = /^([A-Za-z_][\w]*)\s*=\s*(-?\d+)$/.exec(text)
+  const setMatch = /^([A-Za-z_][\w]*)\s*=\s*(-?\d+(?:\.\d+)?)$/.exec(text)
   if (setMatch) {
     const key = setMatch[1].toLowerCase()
     if (!gaugeKeys.includes(key)) {
+      warn?.({ mark: 'state', raw, message: `未知的数值键「${key}」，已跳过` })
       return null
     }
-    return { kind: 'set', key, value: Number(setMatch[2]) }
+    const value = parseNumber(setMatch[2])
+    if (value === null) {
+      warn?.({ mark: 'state', raw, message: `设定值不是合法数字「${setMatch[2]}」，已跳过` })
+      return null
+    }
+    return { kind: 'set', key, value }
   }
 
+  warn?.({ mark: 'state', raw, message: '无法识别的写法，已跳过' })
   return null
 }
 
 /** 解析一条 [[clock: ...]] 的内容。 */
-export const parseClockInner = (inner: string): ClockChange | null => {
-  const text = inner.trim()
+export const parseClockInner = (inner: string, warn?: WarnSink): ClockChange | null => {
+  const raw = inner.trim()
+  if (!raw) {
+    return null
+  }
+  const text = normalizeMarkInner(raw).trim()
   if (!text) {
     return null
   }
-  const deltaMatch = /^(.+?)\s*([+-])\s*(\d+)$/.exec(text)
+  const deltaMatch = /^(.+?)\s*([+-])\s*(\d+(?:\.\d+)?)$/.exec(text)
   if (deltaMatch) {
+    const magnitude = parseNumber(deltaMatch[3])
+    if (magnitude === null) {
+      warn?.({ mark: 'clock', raw, message: `推进量不是合法数字「${deltaMatch[3]}」，已跳过` })
+      return null
+    }
     return {
       name: deltaMatch[1].trim(),
-      delta: Number(deltaMatch[3]) * (deltaMatch[2] === '-' ? -1 : 1),
+      delta: magnitude * (deltaMatch[2] === '-' ? -1 : 1),
     }
   }
-  const setMatch = /^(.+?)\s*=\s*(\d+)$/.exec(text)
+  const setMatch = /^(.+?)\s*=\s*(\d+(?:\.\d+)?)$/.exec(text)
   if (setMatch) {
-    return { name: setMatch[1].trim(), value: Number(setMatch[2]) }
+    const value = parseNumber(setMatch[2])
+    if (value === null) {
+      warn?.({ mark: 'clock', raw, message: `设定值不是合法数字「${setMatch[2]}」，已跳过` })
+      return null
+    }
+    return { name: setMatch[1].trim(), value }
   }
+  warn?.({ mark: 'clock', raw, message: '无法识别的写法，已跳过' })
   return null
 }
 
@@ -148,22 +234,37 @@ export const parseClockInner = (inner: string): ClockChange | null => {
  *
  * 名字里可能有空格（「安提缪斯 执事」），所以用非贪婪匹配到最后一个 +/- 或 =。
  */
-export const parseAttitudeInner = (inner: string): AttitudeChange | null => {
-  const text = inner.trim()
+export const parseAttitudeInner = (inner: string, warn?: WarnSink): AttitudeChange | null => {
+  const raw = inner.trim()
+  if (!raw) {
+    return null
+  }
+  const text = normalizeMarkInner(raw).trim()
   if (!text) {
     return null
   }
-  const deltaMatch = /^(.+?)\s*([+-])\s*(\d+)$/.exec(text)
+  const deltaMatch = /^(.+?)\s*([+-])\s*(\d+(?:\.\d+)?)$/.exec(text)
   if (deltaMatch) {
+    const magnitude = parseNumber(deltaMatch[3])
+    if (magnitude === null) {
+      warn?.({ mark: 'attitude', raw, message: `变化量不是合法数字「${deltaMatch[3]}」，已跳过` })
+      return null
+    }
     return {
       who: deltaMatch[1].trim(),
-      delta: Number(deltaMatch[3]) * (deltaMatch[2] === '-' ? -1 : 1),
+      delta: magnitude * (deltaMatch[2] === '-' ? -1 : 1),
     }
   }
-  const setMatch = /^(.+?)\s*=\s*(-?\d+)$/.exec(text)
+  const setMatch = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)$/.exec(text)
   if (setMatch) {
-    return { who: setMatch[1].trim(), value: Number(setMatch[2]) }
+    const value = parseNumber(setMatch[2])
+    if (value === null) {
+      warn?.({ mark: 'attitude', raw, message: `设定值不是合法数字「${setMatch[2]}」，已跳过` })
+      return null
+    }
+    return { who: setMatch[1].trim(), value }
   }
+  warn?.({ mark: 'attitude', raw, message: '无法识别的写法，已跳过' })
   return null
 }
 
@@ -176,6 +277,8 @@ export type ParsedMarks = {
   text: string
   /** 是否有未闭合的标记（说明模型写断了） */
   hasUnclosed: boolean
+  /** 解析失败的原因清单；不中断流程，只留给调用方记日志 */
+  warnings: ParseWarning[]
 }
 
 /**
@@ -183,14 +286,27 @@ export type ParsedMarks = {
  *
  * 会扫描全部出现位置，不只看第一个：一轮里模型可能同时写 hp 变化和时钟推进。
  * 未闭合的标记同样会被摘掉，避免半个标记留在正文里。
+ *
+ * 多标记同行也能处理：扫描按出现位置推进游标，每个标记各自剪掉自己的区间。
+ * 解析失败只记 warning，不抛异常——它跑在流式渲染路径上。
  */
-export const parseMarks = (raw: string, gaugeKeys: string[]): ParsedMarks => {
+export const parseMarks = (
+  raw: string,
+  gaugeKeys: string[],
+  warn?: WarnSink
+): ParsedMarks => {
   const states: StateChange[] = []
   const clocks: ClockChange[] = []
   const attitudes: AttitudeChange[] = []
+  const warnings: ParseWarning[] = []
   let hasUnclosed = false
   // 按位置收集，最后统一剪掉
   const spans: { start: number; end: number }[] = []
+
+  const collect = (warning: ParseWarning) => {
+    warnings.push(warning)
+    warn?.(warning)
+  }
 
   const scan = (mark: string, handle: (inner: string, closed: boolean) => void) => {
     let cursor = 0
@@ -203,10 +319,16 @@ export const parseMarks = (raw: string, gaugeKeys: string[]): ParsedMarks => {
       const end = cursor + found.end
       if (!found.closed) {
         hasUnclosed = true
+        collect({
+          mark: mark === STATE_START ? 'state' : mark === CLOCK_START ? 'clock' : 'attitude',
+          raw: found.inner,
+          message: '标记缺少右括号，已按行尾闭合处理',
+        })
       }
       handle(found.inner, found.closed)
       spans.push({ start, end })
-      cursor = end
+      // 空区间会原地打转（标记开头紧贴行尾且已被吃光），至少前进一格
+      cursor = end > cursor ? end : cursor + 1
       if (cursor >= raw.length) {
         break
       }
@@ -214,19 +336,19 @@ export const parseMarks = (raw: string, gaugeKeys: string[]): ParsedMarks => {
   }
 
   scan(STATE_START, (inner) => {
-    const change = parseStateInner(inner, gaugeKeys)
+    const change = parseStateInner(inner, gaugeKeys, collect)
     if (change) {
       states.push(change)
     }
   })
   scan(CLOCK_START, (inner) => {
-    const change = parseClockInner(inner)
+    const change = parseClockInner(inner, collect)
     if (change) {
       clocks.push(change)
     }
   })
   scan(ATTITUDE_START, (inner) => {
-    const change = parseAttitudeInner(inner)
+    const change = parseAttitudeInner(inner, collect)
     if (change) {
       attitudes.push(change)
     }
@@ -237,12 +359,16 @@ export const parseMarks = (raw: string, gaugeKeys: string[]): ParsedMarks => {
   let text = ''
   let last = 0
   for (const span of spans) {
+    // 防御：重叠区间（同一行里嵌套写错）只按先出现的那个剪
+    if (span.start < last) {
+      continue
+    }
     text += raw.slice(last, span.start)
     last = span.end
   }
   text += raw.slice(last)
 
-  return { states, clocks, attitudes, text: text.trimEnd(), hasUnclosed }
+  return { states, clocks, attitudes, text: text.trimEnd(), hasUnclosed, warnings }
 }
 
 /** 把数值夹在合法范围内。 */
@@ -254,17 +380,21 @@ const clampGauge = (value: number, max: number): number =>
  *
  * 锁定字段跳过：玩家手动锁定的数值不该被模型改写。
  * 不修改入参，方便失败时整体丢弃。
+ *
+ * 每条实际生效的变更都会在 result.reasons 里留下「模型原始意图」，
+ * 审计日志拿它当 reason；被钳制的会额外注明。
  */
 export const applyStateChanges = (
   live: LiveState,
   changes: StateChange[],
   lockedKeys: string[] = []
-): { live: LiveState; applied: StateChange[] } => {
+): { live: LiveState; applied: StateChange[]; reasons: Record<string, string> } => {
   if (changes.length === 0) {
-    return { live, applied: [] }
+    return { live, applied: [], reasons: {} }
   }
   const gauges = live.gauges.map((gauge) => ({ ...gauge }))
   const applied: StateChange[] = []
+  const reasons: Record<string, string> = {}
   let time = live.time
   let place = live.place
   let objective = live.objective
@@ -277,6 +407,7 @@ export const applyStateChanges = (
       }
       present = change.value
       applied.push(change)
+      reasons['present'] = '模型改写在场角色'
       continue
     }
     if (change.kind === 'text') {
@@ -291,6 +422,7 @@ export const applyStateChanges = (
         objective = change.value
       }
       applied.push(change)
+      reasons['text:' + change.key] = '模型改写' + change.key
       continue
     }
     if (lockedKeys.includes(change.key)) {
@@ -300,18 +432,35 @@ export const applyStateChanges = (
     if (!gauge) {
       continue
     }
+    const before = gauge.value
+    // 非法值（NaN / Infinity）在这里拦下：钳制函数会把它们变成 0 或上限，
+    // 静默写进去比跳过更糟——玩家会看到血量凭空归零
+    const raw = change.kind === 'delta' ? change.delta : change.value
+    if (!Number.isFinite(raw)) {
+      continue
+    }
+    // 期望值：钳制前的理想结果，用来判断是否真的被钳制
+    const wanted = change.kind === 'delta' ? before + change.delta : change.value
     if (change.kind === 'delta') {
-      gauge.value = clampGauge(gauge.value + change.delta, gauge.max)
+      gauge.value = clampGauge(wanted, gauge.max)
     } else {
-      gauge.value = clampGauge(change.value, gauge.max)
+      gauge.value = clampGauge(wanted, gauge.max)
     }
     applied.push(change)
+    const intent =
+      change.kind === 'delta'
+        ? `${change.delta >= 0 ? '+' : ''}${change.delta}`
+        : `=${change.value}`
+    const clamped = Math.round(wanted) !== gauge.value
+    reasons['gauge:' + change.key] = clamped
+      ? `模型写 ${change.key}${intent}，${Math.round(wanted)} 超出 0-${gauge.max}，已钳制`
+      : `模型写 ${change.key}${intent}`
   }
 
   if (applied.length === 0) {
-    return { live, applied: [] }
+    return { live, applied: [], reasons: {} }
   }
-  return { live: { ...live, time, place, objective, gauges, present }, applied }
+  return { live: { ...live, time, place, objective, gauges, present }, applied, reasons }
 }
 
 /** 时钟推进的结果。 */
@@ -320,6 +469,8 @@ export type ClockResult = {
   /** 本次新填满的时钟 */
   filled: Clock[]
   applied: ClockChange[]
+  /** clockId -> 模型原始意图，供审计日志用 */
+  reasons: Record<string, string>
 }
 
 /**
@@ -335,11 +486,12 @@ export const applyClockChanges = (
   lockedIds: string[] = []
 ): ClockResult => {
   if (changes.length === 0) {
-    return { live, filled: [], applied: [] }
+    return { live, filled: [], applied: [], reasons: {} }
   }
   const progress = { ...live.clockProgress }
   const filled: Clock[] = []
   const applied: ClockChange[] = []
+  const reasons: Record<string, string> = {}
 
   for (const change of changes) {
     const clock = clocks.find((item) => item.name === change.name)
@@ -347,12 +499,24 @@ export const applyClockChanges = (
       continue
     }
     const current = progress[clock.id] ?? clock.filled
-    const next =
+    const wanted =
       change.value !== undefined
-        ? Math.max(0, Math.min(clock.total, Math.round(change.value)))
-        : Math.max(0, Math.min(clock.total, current + (change.delta ?? 0)))
+        ? change.value
+        : current + (change.delta ?? 0)
+    if (!Number.isFinite(wanted)) {
+      continue
+    }
+    const next = Math.max(0, Math.min(clock.total, Math.round(wanted)))
     progress[clock.id] = next
     applied.push(change)
+    const intent =
+      change.value !== undefined
+        ? `=${change.value}`
+        : `${(change.delta ?? 0) >= 0 ? '+' : ''}${change.delta ?? 0}`
+    const clamped = Math.round(wanted) !== next
+    reasons[clock.id] = clamped
+      ? `模型写 ${clock.name}${intent}，${Math.round(wanted)} 超出 0-${clock.total}，已钳制`
+      : `模型写 ${clock.name}${intent}`
     // 从「未满」跨到「满」才算填满，避免重复触发
     if (next >= clock.total && current < clock.total) {
       filled.push(clock)
@@ -360,15 +524,17 @@ export const applyClockChanges = (
   }
 
   if (applied.length === 0) {
-    return { live, filled: [], applied: [] }
+    return { live, filled: [], applied: [], reasons: {} }
   }
-  return { live: { ...live, clockProgress: progress }, filled, applied }
+  return { live: { ...live, clockProgress: progress }, filled, applied, reasons }
 }
 
 /** 态度推进的结果。 */
 export type AttitudeResult = {
   attitudes: Record<string, number>
   applied: AttitudeChange[]
+  /** npcId -> 模型原始意图，供审计日志用 */
+  reasons: Record<string, string>
 }
 
 /**
@@ -385,10 +551,11 @@ export const applyAttitudeChanges = (
   characters: { id: string; name: string }[]
 ): AttitudeResult => {
   if (changes.length === 0) {
-    return { attitudes, applied: [] }
+    return { attitudes, applied: [], reasons: {} }
   }
   const next = { ...attitudes }
   const applied: AttitudeChange[] = []
+  const reasons: Record<string, string> = {}
   const resolveId = (who: string): string | undefined => {
     const text = who.trim()
     if (!text) {
@@ -409,16 +576,27 @@ export const applyAttitudeChanges = (
       continue
     }
     const current = next[id] ?? 0
-    const raw =
+    const wanted =
       change.value !== undefined ? change.value : current + (change.delta ?? 0)
-    const clamped = Math.max(ATTITUDE_MIN, Math.min(ATTITUDE_MAX, Math.round(raw)))
+    if (!Number.isFinite(wanted)) {
+      continue
+    }
+    const clamped = Math.max(ATTITUDE_MIN, Math.min(ATTITUDE_MAX, Math.round(wanted)))
     if (clamped === current) {
       continue
     }
     next[id] = clamped
     applied.push(change)
+    const intent =
+      change.value !== undefined
+        ? `=${change.value}`
+        : `${(change.delta ?? 0) >= 0 ? '+' : ''}${change.delta ?? 0}`
+    const outOfRange = Math.round(wanted) !== clamped
+    reasons[id] = outOfRange
+      ? `模型写 ${change.who}${intent}，${Math.round(wanted)} 超出 ${ATTITUDE_MIN}~${ATTITUDE_MAX}，已钳制`
+      : `模型写 ${change.who}${intent}`
   }
-  return { attitudes: next, applied }
+  return { attitudes: next, applied, reasons }
 }
 
 /**
@@ -474,6 +652,10 @@ export type ApplyResult = {
   filledClocks: Clock[]
   /** 是否有未闭合标记 */
   hasUnclosed: boolean
+  /** 解析失败的原因清单；调用方决定记日志还是忽略 */
+  warnings: ParseWarning[]
+  /** 本轮新增的审计记录（已经写进 card.state.deltaLog） */
+  deltas: StateDeltaEntry[]
 }
 
 /**
@@ -481,8 +663,15 @@ export type ApplyResult = {
  *
  * 不写库——写库由调用方决定时机，这里只产出新卡与结果摘要，
  * 便于测试与「先预览再保存」的场景。
+ *
+ * 审计日志在这里一并生成：对比「应用前」和「应用后」的实际状态，
+ * 只记真正变了的字段，模型写了但被跳过/钳制的情况由 reasons 带出原因。
  */
-export const applyMarksToCard = (card: StoryCard, raw: string): ApplyResult => {
+export const applyMarksToCard = (
+  card: StoryCard,
+  raw: string,
+  now = Date.now()
+): ApplyResult => {
   const gaugeKeys = card.state.live.gauges.map((gauge) => gauge.key)
   const parsed = parseMarks(raw, gaugeKeys)
 
@@ -493,8 +682,36 @@ export const applyMarksToCard = (card: StoryCard, raw: string): ApplyResult => {
     parsed.clocks,
     []
   )
+  const attitudeResult = applyAttitudeChanges(
+    card.state.memory.attitudes,
+    parsed.attitudes,
+    card.cast.npcs
+  )
 
-  const nextState: StateModule = { ...card.state, live: clockResult.live }
+  const log = deltasOf(card)
+  const round = nextRound(log)
+  const npcNames: Record<string, string> = {}
+  for (const npc of card.cast.npcs) {
+    npcNames[npc.id] = npc.name || npc.id
+  }
+  const deltas = collectDeltas({
+    round,
+    before: card.state.live,
+    after: clockResult.live,
+    clocks: card.events.clocks,
+    attitudesBefore: card.state.memory.attitudes,
+    attitudesAfter: attitudeResult.attitudes,
+    npcNames,
+    reasons: { ...stateResult.reasons, ...clockResult.reasons, ...attitudeResult.reasons },
+    now,
+  })
+
+  const nextState: StateModule = {
+    ...card.state,
+    live: clockResult.live,
+    memory: { ...card.state.memory, attitudes: attitudeResult.attitudes },
+    deltaLog: appendDeltas(log, deltas),
+  }
   return {
     card: { ...card, state: nextState },
     text: parsed.text,
@@ -502,6 +719,8 @@ export const applyMarksToCard = (card: StoryCard, raw: string): ApplyResult => {
     clockApplied: clockResult.applied,
     filledClocks: clockResult.filled,
     hasUnclosed: parsed.hasUnclosed,
+    warnings: parsed.warnings,
+    deltas,
   }
 }
 
