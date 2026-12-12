@@ -12,7 +12,11 @@
   height: 60px;
   padding: 12px 18px 0;
   box-sizing: border-box;
-  background: var(--dsw-alias-bg-base);
+  /*
+   * 透明：背景光晕要透出来。标题文字可读性由光晕层的遮罩保证，
+   * 这里不需要再铺一层不透明底。
+   */
+  background: transparent;
 }
 
 .title {
@@ -42,12 +46,25 @@
   width: calc(var(--message-list-max-width) - 64px);
   max-width: calc(100% - 32px);
   margin: auto auto 0;
+  /*
+   * 渐变改为半透明：原来的不透明底色把光晕盖死了。
+   * 上段仍保留一点遮蔽，让滚动的内容「淡出」到输入框，
+   * 但遮蔽色本身是半透明的，光晕能透出来。
+   */
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    transparent 30%,
-    var(--dsw-alias-bg-base) 30%,
-    var(--dsw-alias-bg-base) 100%
+    rgb(0 0 0 / 40%) 30%,
+    rgb(0 0 0 / 55%) 100%
+  );
+}
+
+body:not([data-ds-dark-theme]) .inputContainer {
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgb(255 255 255 / 55%) 30%,
+    rgb(255 255 255 / 75%) 100%
   );
 }
 

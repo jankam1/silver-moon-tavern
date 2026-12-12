@@ -92,7 +92,12 @@
 
 .text {
   display: flex;
-  flex: 1 0 0;
+  /*
+   * flex: 1 1 auto 而不是 1 0 0：基准为 0 时这一列会一路缩到最小，
+   * 右侧的开关/下拉一旦占满宽度，标签就被压成「一列单字」。
+   * 用 auto 让文字先占住自己的宽度，再由 flex-shrink 在必要时让位。
+   */
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
@@ -634,6 +639,9 @@
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
+  /* 允许收缩：给左侧标签留出文字宽度，否则窄屏上标签会被挤成竖排 */
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 320px;
 }
 
@@ -836,6 +844,32 @@
 
   .text {
     padding-right: 8px;
+  }
+
+  /*
+   * 移动端：带右侧控件的行改成上下堆叠。
+   *
+   * 窄屏上「标签 + 开关 + 说明文字」挤在一行里，标签必然被压到只剩一两个字宽，
+   * 于是出现「一个汉字一行」的竖排。堆叠之后标签独占一行，说明文字也能正常换行。
+   */
+  .row:has(.modelSetting) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .row:has(.modelSetting) .text {
+    flex-basis: auto;
+    padding-right: 0;
+  }
+
+  .modelSetting {
+    align-items: flex-start;
+    max-width: none;
+  }
+
+  .modelHint {
+    text-align: left;
   }
 
   .cellButton {
