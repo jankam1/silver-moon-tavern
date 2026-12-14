@@ -518,6 +518,7 @@ export const buildRequestMessages = ({
   sessionMemory,
   worldRuntime,
   tokenSaver,
+  fileTexts,
 }: {
   history: Message[]
   question: UserMessage
@@ -571,6 +572,8 @@ export const buildRequestMessages = ({
   worldRuntime?: WorldBookRuntime
   /** 极致省 Token 模式 */
   tokenSaver?: boolean
+  /** 文本类附件按 fileId 读取到的 UTF-8 正文，由 store 发请求前读出 */
+  fileTexts?: ReadonlyMap<string, string>
 }): MessageParam[] => {
   const playerInput = question.content ?? ''
   // 只有客户端搜索模式才允许注入搜索结果；其余模式一律清空
@@ -592,6 +595,7 @@ export const buildRequestMessages = ({
     thinking ?? false,
     questionText,
     keepRounds,
-    hasTools ?? false
+    hasTools ?? false,
+    fileTexts
   )
 }

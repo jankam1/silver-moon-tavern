@@ -126,20 +126,19 @@ export type ToolUseBlock = { type: 'tool_use'; id: string; name: string; input: 
 export type TextBlockParam = { type: 'text'; text: string }
 
 /**
- * 文件块：引用经 Files API 上传的文件，图片用 image、其余用 document；
- * 图片请求需带 anthropic-beta: files-api-2025-04-14；扩展模式不支持 document，返回 400。
+ * 文件块：引用经 Files API 上传得到的 file_id。
+ * Chat Completions 只认 text / image_url / file，不接受 document；
+ * 文本类附件在组装层内联成普通文本，只有 PDF / Word 等二进制文档走这里。
  */
 export type FileBlockParam = {
-  type: 'image' | 'document'
-  source: { type: 'file'; file_id: string }
+  type: 'file'
+  file_id: string
 }
 
 /**
  * Base64 图片块：直接内联图片数据，不经过 Files API。
  *
- * 和 FileBlockParam 的区别只在于 source：
- * - file：引用已上传的文件（有 file_id 时用）
- * - base64：把 data URL 里的字节直接塞进请求（本轮附图用这个）
+ * 与 FileBlockParam（二进制文档引用）不同，图片直接把 data URL 里的字节塞进请求。
  *
  * 服务端两条路都支持；用 base64 的好处是不必先上传、少一次往返，
  * 代价是请求体更大。

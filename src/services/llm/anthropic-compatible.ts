@@ -1,4 +1,4 @@
-import type { MessageParam } from '../api/types.js'
+import type { MessageParam, UserContentBlockParam } from '../api/types.js'
 import type { ChatChunk, ChatClient, ChatRequest, LlmContentPart, LlmProvider } from './types.js'
 
 /**
@@ -59,9 +59,13 @@ async function* readFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<Sse
  *
  * 不做这层翻译，走 anthropic 的 provider 收到 image_url 会直接 400。
  */
-const toAnthropicBlock = (block: LlmContentPart): Record<string, unknown> | null => {
+const toAnthropicBlock = (block: LlmContentPart): UserContentBlockParam | null => {
   if (block.type === 'text') {
     return { type: 'text', text: block.text }
+  }
+  if (block.type === 'file') {
+    // 二进制文档引用：按 DeepSeek 支持的 file 块传 file_id，不生成 document 块
+    return { type: 'file', file_id: block.file_id }
   }
   const match = /^data:([^;]+);base64,(.+)$/.exec(block.image_url.url)
   if (!match) {
@@ -89,9 +93,7 @@ export const createAnthropicCompatibleClient = (provider: LlmProvider): ChatClie
                 ? message.content
                 : (message.content
                     .map(toAnthropicBlock)
-                    .filter((block): block is Record<string, unknown> => block !== null) as
-                    | { type: 'text'; text: string }[]
-                    | []),
+                    .filter((block): block is UserContentBlockParam => block !== null)),
           }
         }
         // assistant 恒为纯文本：模型不会自己附图

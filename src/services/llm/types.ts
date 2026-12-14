@@ -39,10 +39,12 @@ export type LlmProvider = {
  * 只有 OpenAI 兼容协议支持这条路：`image_url` 可以是 Base64 data URL，
  * 也可以是公网图片链接。anthropic 兼容协议用的是 image block + file_id
  * 或 base64 source，字段名不同，由各自的客户端负责翻译。
+ * `file` 引用 Files API 上传后的 file_id（文本类附件不走这里，已在组装层内联成文本）。
  */
 export type LlmContentPart =
   | { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string } }
+  | { type: 'file'; file_id: string }
 
 /**
  * 对话中的一条消息；role 只保留三种，system 走 ChatRequest.system。

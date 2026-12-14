@@ -6,6 +6,11 @@ import type {
   OutputBlockStart,
   TextBlockParam,
 } from '../api/types.js'
+import {
+  formatTextAttachment,
+  formatUnreadableAttachment,
+  isTextAttachment,
+} from './attachmentText.js'
 import type {
   AssistantMessage,
   FileAttachment,
@@ -16,19 +21,16 @@ import type {
 } from './types.js'
 
 /**
- * 文件按 Files API 的 file_id（附件的 serverId）引用：图片用 image 块，其余用 document 块。
+ * 非文本附件（PDF / Word 等二进制文档）按 Files API 的 file_id（附件的 serverId）
+ * 用 `{ type: 'file', file_id }` 引用；DeepSeek Chat Completions 不认 document 块。
+ * 文本类附件在 toUserParam 里按 UTF-8 正文内联成普通文本，图片走 image_url 块。
  * 发送前 streamReply 会先补齐 serverId；仍为 null 的是本地没有原件的附件，不进入请求。
  */
 const toFileBlocks = (files: FileAttachment[]): FileBlockParam[] =>
-  files.flatMap(({ serverId, isImage }) =>
-    serverId
-      ? [
-          {
-            type: isImage ? 'image' : 'document',
-            source: { type: 'file', file_id: serverId },
-          },
-        ]
-      : []
+  files.flatMap((file) =>
+    file.isImage || isTextAttachment(file) || !file.serverId
+      ? []
+      : [{ type: 'file' as const, file_id: file.serverId }]
   )
 
 const toReplyBlock = (block: OutputBlockStart, now: number): ReplyBlock | null => {
@@ -216,21 +218,51 @@ export const IMAGE_PLACEHOLDER = '[用户发送了一张图片]'
 
 /** 把一条 user 消息的正文与图片占位合成历史用的纯文本 */
 const withImagePlaceholder = ({ content, files }: UserMessage): string => {
-  if (!files.some((file) => file.isImage)) {
+  if (!files.some((file) => file.isImage) || content.includes(IMAGE_PLACEHOLDER)) {
     return content
   }
   return content ? `${content}\n\n${IMAGE_PLACEHOLDER}` : IMAGE_PLACEHOLDER
 }
 
 /**
- * 有文件时用内容块数组：先文件后文本，文件按 Files API 的 file_id 引用。
+ * 文本类附件（.md / .txt / .json 等）读出的 UTF-8 正文拼进正文，
+ * 绝不生成 document / file 块；没有原文时给一句纯文本占位。
+ */
+const withTextAttachments = (
+  content: string,
+  files: FileAttachment[],
+  fileTexts?: ReadonlyMap<string, string>
+): string => {
+  const sections = files
+    .filter((file) => !file.isImage && isTextAttachment(file))
+    .map((file) => {
+      const text = fileTexts?.get(file.id)
+      return text === undefined
+        ? formatUnreadableAttachment(file.name)
+        : formatTextAttachment(file.name, text)
+    })
+  if (sections.length === 0) {
+    return content
+  }
+  return [content, ...sections].filter((part) => part.trim() !== '').join('\n\n')
+}
+
+/**
+ * 有二进制文档时用内容块数组：先 file 引用块后文本；文本附件已内联进正文。
  *
  * 图片一律**不进**块数组：历史里的图片只以占位文本出现（见 withImagePlaceholder），
  * 本轮的图片由 store 在发请求前把 Base64 块挂到最后一条 user 上。
  */
-const toUserParam = ({ content, files }: UserMessage): MessageParam => {
-  const blocks = toFileBlocks(files.filter((file) => !file.isImage))
-  const text = withImagePlaceholder({ content, files } as UserMessage)
+const toUserParam = (
+  { content, files }: UserMessage,
+  fileTexts?: ReadonlyMap<string, string>,
+  inlineTextAttachments = true
+): MessageParam => {
+  const blocks = toFileBlocks(files)
+  let text = withImagePlaceholder({ content, files } as UserMessage)
+  if (inlineTextAttachments) {
+    text = withTextAttachments(text, files, fileTexts)
+  }
   return blocks.length === 0
     ? { role: 'user', content: text }
     : {
@@ -380,13 +412,18 @@ export const getContextRounds = (history: Message[]): [UserMessage, AssistantMes
  *
  * 没有快照的历史消息（普通聊天、旧数据、外部导入）按原文发。
  */
-const toHistoryUserParam = (user: UserMessage, reply: AssistantMessage): MessageParam => {
+const toHistoryUserParam = (
+  user: UserMessage,
+  reply: AssistantMessage,
+  fileTexts?: ReadonlyMap<string, string>
+): MessageParam => {
   const sent = reply.latestReminder
   // 快照存的是「当初发出去的正文」。但图片块不进快照（见 toUserParam 的说明），
   // 所以这里仍用一个含图片附件的 user 来生成占位，再替换正文。
+  // 文本附件已经内联在快照正文里，不能再拼一次，否则每轮历史都会重复一遍全文。
   return sent
-    ? toUserParam({ ...user, content: sent })
-    : toUserParam(user)
+    ? toUserParam({ ...user, content: sent }, fileTexts, false)
+    : toUserParam(user, fileTexts)
 }
 
 /**
@@ -428,7 +465,9 @@ export const toRequestMessages = (
    * 上下文；反过来默认 true 则会污染无工具请求的前缀缓存。
    * 两者都难受，所以这里给最保守的默认并靠测试守住。
    */
-  hasTools = false
+  hasTools = false,
+  /** 文本类附件按 fileId 读取到的 UTF-8 正文，由 store 在发请求前异步读出 */
+  fileTexts?: ReadonlyMap<string, string>
 ): MessageParam[] => {
   const messages: MessageParam[] = []
   // 只带最近 keepRounds 轮原文；更早的轮次不进请求。
@@ -438,17 +477,29 @@ export const toRequestMessages = (
       ? allRounds.slice(allRounds.length - keepRounds)
       : allRounds
   for (const [user, reply] of rounds) {
-    // 历史提问没有文字、附件也都没有 serverId 时，提问为空，连同回答一起省略。
-    if (!user.content && toFileBlocks(user.files).length === 0) {
+    // 历史提问没有文字、没有可发送的附件时，提问为空，连同回答一起省略。
+    const hasInlineText = user.files.some(
+      (file) => !file.isImage && isTextAttachment(file)
+    )
+    if (!user.content && toFileBlocks(user.files).length === 0 && !hasInlineText) {
       continue
     }
     messages.push(
-      toHistoryUserParam(user, reply),
+      toHistoryUserParam(user, reply, fileTexts),
       markAssistantReasoning(toAssistantParam(reply), reply, hasTools)
     )
   }
+  // 续写时 questionText 直接来自上轮快照，文本附件已经内联其中，不能再拼一次。
+  const questionFromSnapshot =
+    prefix !== undefined &&
+    prefix.latestReminder !== undefined &&
+    questionText === prefix.latestReminder
   messages.push(
-    toUserParam(questionText === undefined ? question : { ...question, content: questionText })
+    toUserParam(
+      questionText === undefined ? question : { ...question, content: questionText },
+      fileTexts,
+      !questionFromSnapshot
+    )
   )
   if (prefix?.prefix) {
     const assistant = toAssistantParam(prefix, true, thinking)

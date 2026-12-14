@@ -3,6 +3,7 @@ import type {
   ChatClient,
   ChatRequest,
   ChatUsage,
+  LlmContentPart,
   LlmProvider,
 } from './types.js'
 
@@ -67,6 +68,14 @@ const readDelta = (delta: unknown): { text?: string; reasoning?: string } => {
   return { text, reasoning }
 }
 
+/** Chat Completions 只接受这三种内容块；历史遗留的 document 等块绝不能被发出去 */
+const ALLOWED_CONTENT_TYPES: ReadonlySet<string> = new Set(['text', 'image_url', 'file'])
+
+const toOpenAiContent = (content: string | LlmContentPart[]): string | LlmContentPart[] =>
+  typeof content === 'string'
+    ? content
+    : content.filter((block) => ALLOWED_CONTENT_TYPES.has(block.type))
+
 export const createOpenAiCompatibleClient = (provider: LlmProvider): ChatClient => ({
   async *chat(req: ChatRequest, signal: AbortSignal): AsyncIterable<ChatChunk> {
     const body: Record<string, unknown> = {
@@ -84,8 +93,8 @@ export const createOpenAiCompatibleClient = (provider: LlmProvider): ChatClient 
            */
           const out: Record<string, unknown> = {
             role: message.role,
-            // content 可能是字符串（历史）或块数组（本轮带图），原样透传
-            content: message.content,
+            // content 可能是字符串（历史）或块数组（本轮带图 / 二进制文档引用）
+            content: toOpenAiContent(message.content),
           }
           if (message.reasoning !== undefined) {
             out.reasoning_content = message.reasoning

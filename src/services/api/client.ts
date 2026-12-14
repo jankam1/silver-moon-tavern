@@ -135,7 +135,7 @@ const hasFile = (body: CreateMessageRequest) =>
   body.messages.some(
     (message) =>
       typeof message.content !== 'string' &&
-      message.content.some((block) => block.type === 'image' || block.type === 'document')
+      message.content.some((block) => block.type === 'image' || block.type === 'file')
   )
 
 /**

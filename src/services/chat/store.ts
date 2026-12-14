@@ -20,6 +20,7 @@ import {
 } from '../search/providers.js'
 import { extractTag, searchDebug } from '../search/debug.js'
 import { buildUserContent, toImagePart, type ImagePart } from './imageInput.js'
+import { isTextAttachment } from './attachmentText.js'
 import { planRequest } from './requestPlan.js'
 import { showToast } from '../../components/base/toastState.js'
 import {
@@ -1904,18 +1905,24 @@ const toProviderMessages = (
       continue
     }
     /**
-     * content 可能是字符串，也可能是块数组（本轮带图）。
+     * content 可能是字符串，也可能是块数组（二进制文档引用 + 文本）。
      *
-     * **数组必须原样透传**：旧实现把所有消息拍平成字符串，
-     * 图片块被直接丢掉——模型一张图都收不到，识图功能等于不存在。
-     *
-     * 历史消息不会走到这里（组装层对历史只产生纯文本，见 reply.ts），
-     * 所以数组只会出现在本轮提问上，不会破坏前缀缓存。
+     * 组装层已经把文本附件内联成普通文本、把图片留到下面用 Base64 追加，
+     * 这里只映射协议认识的 text / file 块；任何 document 之类的遗留块都在
+     * 这里直接丢掉，绝不进入请求体。
      */
     const content: string | LlmContentPart[] =
       typeof message.content === 'string'
         ? message.content
-        : (message.content as unknown as LlmContentPart[])
+        : message.content.flatMap((block): LlmContentPart[] => {
+            if (block.type === 'text') {
+              return [{ type: 'text', text: block.text }]
+            }
+            if (block.type === 'file') {
+              return [{ type: 'file', file_id: block.file_id }]
+            }
+            return []
+          })
     /**
      * reasoning 只在组装层给过时才透传。
      *
@@ -1983,6 +1990,42 @@ const loadQuestionImages = async (
     showToast({ key: reason, type: 'error' })
   }
   return parts
+}
+
+/**
+ * 读取文本类附件（.md / .txt / .json 等）的 UTF-8 正文，供组装层内联成普通文本。
+ *
+ * 图片继续走 image_url；二进制文档继续走 Files API 的 file_id。
+ * 读不到本地原件（导入的历史附件）时不放进 map，由组装层给出纯文本占位。
+ */
+const loadTextAttachmentContents = async (
+  request: Request,
+  signal: AbortSignal
+): Promise<Map<string, string>> => {
+  const contents = new Map<string, string>()
+  const users = [
+    request.question,
+    ...getContextRounds(request.history).map(([user]) => user),
+  ]
+  for (const user of users) {
+    for (const file of user.files) {
+      if (signal.aborted) {
+        return contents
+      }
+      if (file.isImage || !isTextAttachment(file) || contents.has(file.id)) {
+        continue
+      }
+      try {
+        const blob = await db.loadFile(file.id)
+        if (blob) {
+          contents.set(file.id, await blob.text())
+        }
+      } catch {
+        // 读取失败按无原件处理，组装层会给出纯文本占位而不是 document 块
+      }
+    }
+  }
+  return contents
 }
 
 /**
@@ -2241,6 +2284,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           }
         }
         const prepared = await prepareFiles(sessionId, request, controller.signal)
+        // 文本附件按 UTF-8 读出并在组装层内联成普通文本，不再生成 document 块
+        const fileTexts = await loadTextAttachmentContents(prepared, controller.signal)
         preparing = false
         // 绑定了故事卡就按卡的系统提示与状态行走，否则保持原来的通用提示。
         // 用 let 语义：触发器命中后需要把 fired 状态写回这一轮的卡片副本。
@@ -2389,6 +2434,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           worldRuntime: card ? (worldBookRuntimes.get(sessionId) ?? {}) : undefined,
           // 极致省 Token：收紧世界书预算、精简 state、账本只注入相关项
           tokenSaver: useSettings.getState().tokenSaver,
+          // 文本类附件的 UTF-8 正文：由组装层拼进 user 文本，绝不生成 document 块
+          fileTexts,
         })
         /**
          * 世界书触发跑一次，把新状态存回会话。
