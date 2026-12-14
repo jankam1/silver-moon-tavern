@@ -9,6 +9,7 @@ import { CheckGate } from '../story/CheckGate.js'
 import { DebugPanel } from '../story/DebugPanel.js'
 import { StatusBar } from '../story/StatusBar.js'
 import { InventoryBar } from '../story/InventoryBar.js'
+import { ContextMeter } from '../usage/ContextMeter.js'
 import { MobileHeader } from './MobileHeader.js'
 import styles from './SessionView.module.css'
 
@@ -47,6 +48,10 @@ export const SessionView = ({
             <InventoryBar sessionId={session.id} cardId={session.story?.cardId} />
             <DebugPanel sessionId={session.id} />
             <ChatInput sessionId={session.id} />
+            {/* 上下文占用 / 缓存命中指示器：没有 usage 时不占位 */}
+            <div className={styles.usageRow}>
+              <ContextMeter session={session} />
+            </div>
             <div className={styles.caveat}>{t('contentCaveat')}</div>
           </div>
         }

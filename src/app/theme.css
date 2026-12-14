@@ -128,6 +128,10 @@ body {
   --dsw-alias-brand-primary-invert: var(--dsw-static-blue-500);
   --dsw-alias-brand-primary: var(--dsw-static-blue-500);
   --dsw-alias-brand-text: var(--dsw-static-blue-500);
+  /* 用量 / 上下文可视化：缓存命中、未命中输入、缓存写入 */
+  --dsw-alias-chart-cached: var(--dsw-static-blue-500);
+  --dsw-alias-chart-uncached: var(--dsw-static-amber-500);
+  --dsw-alias-chart-write: var(--dsw-static-green-500);
   --dsw-alias-button-contrast-fill: var(--dsw-static-neutral-bluish-700);
   --dsw-alias-button-elevated-fill: var(--dsw-static-neutral-bluish-00);
   --dsw-alias-button-ghost-active-border: var(--dsw-static-blue-300);
@@ -179,6 +183,10 @@ body[data-ds-dark-theme] {
   --dsw-alias-brand-primary-invert: var(--dsw-static-neutral-bluish-00);
   --dsw-alias-brand-primary: var(--dsw-static-blue-450);
   --dsw-alias-brand-text: var(--dsw-static-blue-400);
+  /* 用量 / 上下文可视化：缓存命中、未命中输入、缓存写入（深色主题用亮一档） */
+  --dsw-alias-chart-cached: var(--dsw-static-blue-400);
+  --dsw-alias-chart-uncached: var(--dsw-static-amber-400);
+  --dsw-alias-chart-write: var(--dsw-static-green-400);
   --dsw-alias-button-contrast-fill: var(--dsw-static-neutral-bluish-50);
   --dsw-alias-button-elevated-fill: var(--dsw-static-neutral-bluish-750);
   --dsw-alias-button-ghost-active-border: var(--dsw-static-blue-600);

@@ -191,6 +191,7 @@ const SUITES = [
     fn: 'runAttachmentVerify',
     desc: '文本附件内联，不发 document',
   },
+  { name: 'usage', module: 'usage-verify', fn: 'runUsageVerify', desc: 'token 用量 / 上下文口径' },
   { name: 'snippets', module: 'snippets-verify', fn: 'runSnippetsVerify', desc: '提示词片段' },
   { name: 'title', module: 'title-verify', fn: 'runTitleVerify', desc: '会话标题生成' },
   { name: 'e2e', module: 'e2e-verify', fn: 'runE2eVerify', desc: '请求组装' },

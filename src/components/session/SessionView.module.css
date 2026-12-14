@@ -78,6 +78,19 @@ body:not([data-ds-dark-theme]) .inputContainer {
   user-select: none;
 }
 
+/* 输入框下方：右对齐的上下文 / 缓存指示器；没有 usage 时组件返回空，不占位 */
+.usageRow {
+  display: flex;
+  justify-content: flex-end;
+  width: 100%;
+  padding: 6px 8px 0;
+  box-sizing: border-box;
+}
+
+.usageRow:empty {
+  display: none;
+}
+
 @media not all and (min-width: 768px) {
   .inputContainer {
     position: relative;

@@ -30,6 +30,7 @@ import { ReadAloudButton } from './ReadAloudButton.js'
 import { CopyButton } from './CopyButton.js'
 import { ReplyArea } from './ReplyArea.js'
 import { useReplyView } from './useReplyView.js'
+import { TurnUsage } from '../usage/TurnUsage.js'
 import {
   BranchSwitcher,
   type MessageVersions,
@@ -199,6 +200,8 @@ export const AssistantMessage = memo(function AssistantMessage({
       {streaming ? null : (
         <div className={styles.bottom}>
           <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
+          {/* 本轮 token 用量：胶囊常显，点开看缓存命中与输入/输出分解 */}
+          <TurnUsage message={message} />
           <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
             {copyText ? <CopyButton text={copyText} /> : null}
             {responseText && !refused ? (
