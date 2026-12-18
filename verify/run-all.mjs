@@ -205,6 +205,7 @@ const SUITES = [
   { name: 'memory', module: 'memory-verify', fn: 'runMemoryVerify', desc: '记忆压缩' },
   { name: 'card-transfer', module: 'card-transfer-verify', fn: 'runCardTransferVerify', desc: '导入导出' },
   { name: 'adapter-check', module: 'adapter-check-verify', fn: 'runAdapterCheckVerify', desc: '判定适配' },
+  { name: 'retrieval', module: 'retrieval-verify', fn: 'runRetrievalVerify', desc: '知识库检索（向量/BM25/重排）' },
 ]
 
 const filter = process.argv[2]
@@ -269,7 +270,7 @@ const main = async () => {
       failed += 1
       failedDetail.push('[upgrade] 数据库升级检查失败\n' + out.trim())
     }
-    console.log((bad ? '✗' : '✓') + ' ' + 'upgrade'.padEnd(14) + '   1 项' + (bad ? '  失败' : '') + '  11 → 12 升级')
+    console.log((bad ? '✗' : '✓') + ' ' + 'upgrade'.padEnd(14) + '   1 项' + (bad ? '  失败' : '') + '  11 → 13 升级')
   }
 
   console.log('')

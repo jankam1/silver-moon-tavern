@@ -7,6 +7,7 @@ import {
   IconFollowsystemOutline16,
   IconLightOutline16,
   IconLoadingOutline16,
+  IconSearchOutline16,
   IconSettingsOutline16,
   IconUploadOutline14,
 } from '../base/icons.js'
@@ -44,6 +45,7 @@ import { ApiKeyConfirm, ApiKeyField, useApiKeyEditor } from './ApiKeyField.js'
 import { PromptSetting } from './PromptSetting.js'
 import { useReducedMotion } from '../DynamicBackground.js'
 import { SearchSettingsField } from './SearchSettingsField.js'
+import { RetrievalSettings } from './RetrievalSettings.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
 import styles from './Settings.module.css'
 
@@ -64,6 +66,11 @@ const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode
     icon: <IconSettingsOutline16 />,
   },
   { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
+  {
+    value: 'retrieval',
+    label: 'settingDialogAsideRetrievalOptionLabel',
+    icon: <IconSearchOutline16 />,
+  },
 ]
 
 const SettingsContent = ({
@@ -120,6 +127,8 @@ const SettingsContent = ({
               <TokenSaverSetting />
               <PromptSetting />
             </>
+          ) : section === 'retrieval' ? (
+            <RetrievalSettings />
           ) : (
             <>
               <ApiKeyField editor={apiKeyEditor} />

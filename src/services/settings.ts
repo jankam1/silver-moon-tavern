@@ -14,6 +14,12 @@ import {
 } from './prompts/snippets.js'
 import type { SearchKeys, SearchMode } from './search/providers.js'
 import { canSearch } from './search/uiState.js'
+import {
+  createDefaultRetrievalConfig,
+  normalizeRetrievalConfig,
+  patchRetrievalConfig,
+} from './retrieval/config.js'
+import type { RetrievalConfig, RetrievalEndpoint } from './retrieval/types.js'
 
 export type { SearchKeys, SearchMode } from './search/providers.js'
 export type { PromptMode } from './prompts/defaultPrompts.js'
@@ -137,6 +143,13 @@ type Settings = {
    * 系统开启「减弱动态效果」时也会自动停用动画（见 DynamicBackground）。
    */
   dynamicBackground: boolean
+  /**
+   * 知识库检索配置：检索模型（Embedding）、重排模型（Rerank，可选）、
+   * 开关与切块/召回参数。与对话模型 provider 完全独立。
+   *
+   * 默认自动模式：未配检索模型 → 纯本地全文 BM25；配了 → 语义召回 + 可选重排。
+   */
+  retrieval: RetrievalConfig
 }
 
 const KEYS = {
@@ -160,6 +173,7 @@ const KEYS = {
   tokenSaver: 'chat-demo:token-saver',
   historyTokenBudget: 'chat-demo:history-token-budget',
   dynamicBackground: 'chat-demo:dynamic-background',
+  retrieval: 'chat-demo:retrieval',
 } as const
 
 const read = (key: string) => {
@@ -407,6 +421,20 @@ export const getActiveProvider = (): LlmProvider | undefined => {
   return providers.find((item) => item.id === activeProviderId) ?? providers[0]
 }
 
+/**
+ * 读检索配置：localStorage 里没有这个键（老用户）→ 默认配置；
+ * 有但损坏 / 缺字段 → 逐项兜底，绝不交给调用方半个对象。
+ */
+const initialRetrieval = (): RetrievalConfig => {
+  let parsed: unknown = null
+  try {
+    parsed = JSON.parse(read(KEYS.retrieval) ?? 'null')
+  } catch {
+    parsed = null
+  }
+  return parsed === null ? createDefaultRetrievalConfig() : normalizeRetrievalConfig(parsed)
+}
+
 export const useSettings = create<Settings>(() => ({
   apiKey:
     initial.providers.find((item) => item.id === initial.activeProviderId)?.apiKey ||
@@ -435,6 +463,7 @@ export const useSettings = create<Settings>(() => ({
   historyTokenBudget: resolveHistoryTokenBudget(read(KEYS.historyTokenBudget)),
   // 默认开；只有明确存过 'false' 才关
   dynamicBackground: read(KEYS.dynamicBackground) !== 'false',
+  retrieval: initialRetrieval(),
 }))
 
 /** 当前搜索模式。 */
@@ -668,4 +697,30 @@ export const setHistoryTokenBudget = (value: number) => {
 export const setDynamicBackground = (dynamicBackground: boolean) => {
   write(KEYS.dynamicBackground, String(dynamicBackground))
   useSettings.setState({ dynamicBackground })
+}
+
+/** 读当前检索配置的副本（测试/纯函数调用方用）。 */
+export const getRetrievalConfig = (): RetrievalConfig => useSettings.getState().retrieval
+
+/** 整体写回检索配置（归一化后落盘）。 */
+export const setRetrievalConfig = (next: RetrievalConfig) => {
+  const normalized = normalizeRetrievalConfig(next)
+  write(KEYS.retrieval, JSON.stringify(normalized))
+  useSettings.setState({ retrieval: normalized })
+}
+
+/** 局部更新检索配置：只改给出的字段，其余保留。 */
+export const updateRetrievalConfig = (patch: Partial<RetrievalConfig>) => {
+  const current = useSettings.getState().retrieval
+  setRetrievalConfig(patchRetrievalConfig(current, patch))
+}
+
+/** 更新检索模型（Embedding）端点；传 null 表示清空。 */
+export const setEmbeddingEndpoint = (endpoint: RetrievalEndpoint | null) => {
+  updateRetrievalConfig({ embedding: endpoint })
+}
+
+/** 更新重排模型（Rerank）端点；传 null 表示不重排。 */
+export const setRerankEndpoint = (endpoint: RetrievalEndpoint | null) => {
+  updateRetrievalConfig({ rerank: endpoint })
 }

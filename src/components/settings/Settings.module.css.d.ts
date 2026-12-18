@@ -36,6 +36,21 @@ declare const styles: {
   readonly "importConfirmText": string;
   readonly "deleteConfirm": string;
   readonly "deleteActions": string;
+  readonly "retrievalCell": string;
+  readonly "retrievalHead": string;
+  readonly "retrievalTitle": string;
+  readonly "retrievalState": string;
+  readonly "retrievalClear": string;
+  readonly "retrievalFields": string;
+  readonly "retrievalInput": string;
+  readonly "retrievalHint": string;
+  readonly "retrievalHintStrong": string;
+  readonly "retrievalActions": string;
+  readonly "retrievalRange": string;
+  readonly "retrievalProgress": string;
+  readonly "retrievalProgressTrack": string;
+  readonly "retrievalProgressBar": string;
+  readonly "retrievalFooterHint": string;
 };
 export = styles;
 

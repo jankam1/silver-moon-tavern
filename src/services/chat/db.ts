@@ -5,8 +5,9 @@ import { toSessionSummary, type Session, type SessionSummary } from './types.js'
 /**
  * IndexedDB 存储结构版本；新增或调整存储、索引时递增。
  * 12：新增 storyCards / storySaves，并支持 Session.story 绑定字段。
+ * 13：新增 retrievalVectors（知识库检索的向量索引），按模型指纹隔离。
  */
-const DB_VERSION = 12
+const DB_VERSION = 13
 
 /** 文件原件按附件的本地 id 存储，所有引用同一 id 的消息共用一份；用于缩略图、打开查看，以及没有 serverId 时补传。 */
 export type StoredFile = {
@@ -37,6 +38,12 @@ export interface ChatDB extends DBSchema {
   storyCards: { key: string; value: StoryCard }
   /** 存档点：每份都带一张完整的故事卡副本，卡片后续被改也能读回当时的状态 */
   storySaves: { key: string; value: StorySave }
+  /**
+   * 知识库检索的向量索引：主键是「模型指纹 + 块 id」的组合键，
+   * 按模型指纹（端点 + 模型名）分组，换模型后旧记录不混用。
+   * 记录类型由 retrieval/vectorStore.ts 的 VectorRecord 声明（此处避免循环依赖用 unknown）。
+   */
+  retrievalVectors: { key: string; value: unknown; indexes: { fingerprint: string } }
 }
 
 let dbPromise: Promise<IDBPDatabase<ChatDB>> | null = null
@@ -81,6 +88,13 @@ const getDB = () =>
         if (!db.objectStoreNames.contains(name)) {
           db.createObjectStore(name, { keyPath: 'id' })
         }
+      }
+      // 知识库检索的向量索引：旧库升级时补建，不迁移任何既有数据。
+      const vectors = db.objectStoreNames.contains('retrievalVectors')
+        ? tx.objectStore('retrievalVectors')
+        : db.createObjectStore('retrievalVectors', { keyPath: 'key' })
+      if (!vectors.indexNames.contains('fingerprint')) {
+        vectors.createIndex('fingerprint', 'fingerprint', { unique: false })
       }
     },
   }).catch((error: unknown) => {

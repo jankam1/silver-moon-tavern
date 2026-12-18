@@ -14,6 +14,8 @@ import { formatLongTermMemory, filterLedgerForContext } from './longMemory.js'
 import { formatCluesAndTags } from './clues.js'
 import { describeScene } from './scene.js'
 import type { StoryCard } from './types.js'
+import { buildKnowledgeSection } from '../retrieval/format.js'
+import type { RetrievalResult } from '../retrieval/types.js'
 
 /**
  * 请求布局：缓存优先（cache-first）。
@@ -43,6 +45,12 @@ export const TAG = {
   clock: 'clock',
   memory: 'memory',
   worldbook: 'worldbook',
+  /**
+   * 知识库检索命中的故事资料（设定、人物、伏笔线索、长期记忆与前文）。
+   * 与联网搜索分开成两个标签：来源与用途不同，模型应按「故事自己的资料」对待。
+   * 同样随发随丢，绝不写回历史。
+   */
+  knowledge: 'knowledge',
   /** 第三方搜索的结果；随发随丢，绝不入库 */
   searchResults: 'search_results',
   trigger: 'trigger',
@@ -246,6 +254,8 @@ export type DynamicParts = {
   memory: string
   /** 世界书命中条目的正文 */
   worldbook: string
+  /** 知识库检索命中的故事资料（已格式化、已按预算截断） */
+  knowledge: string
   /** 第三方搜索的结果（已排好序、单行化） */
   searchResults: string
   /** 触发器、判定提示、场景提示等前端启发式提醒 */
@@ -302,6 +312,8 @@ export const buildDynamicParts = (
     worldRuntime?: WorldBookRuntime
     /** 极致省 Token：收紧世界书预算、精简 state、只注入相关账本 */
     tokenSaver?: boolean
+    /** 知识库检索的命中结果；只用于本轮后缀，不读存储 */
+    retrieval?: RetrievalResult
   }
 ): DynamicParts => {
   const dynamic = buildDynamicBlocks(card)
@@ -321,6 +333,7 @@ export const buildDynamicParts = (
     clock: fromSections('events') || clockBlock(card),
     memory: fromSections('memory') || memoryBlock(card, playerInput, tokenSaver),
     worldbook: describeSelectedEntries(selection.entries),
+    knowledge: buildKnowledgeSection(options?.retrieval, tokenSaver),
     searchResults: buildSearchBlock(searchResults),
     trigger: joinHintParts(
       trigger?.trim() ?? '',
@@ -367,6 +380,11 @@ export const composeUserTurn = (playerInput: string, parts: DynamicParts): strin
   }
   if (parts.worldbook) {
     blocks.push(wrap(TAG.worldbook, parts.worldbook))
+  }
+  if (parts.knowledge) {
+    // 知识库检索到的故事资料：属于「模型该知道的背景」，紧跟世界书之后、
+    // 联网搜索结果之前；只出现在本轮后缀里，下一轮成为历史里原样的一条消息。
+    blocks.push(wrap(TAG.knowledge, parts.knowledge))
   }
   if (parts.searchResults) {
     // 标签后面紧跟一句用法要求：给一堆链接而不说怎么用，
@@ -429,19 +447,25 @@ export const composeTurn = (
     history?: Message[]
     worldRuntime?: WorldBookRuntime
     tokenSaver?: boolean
+    /** 知识库检索的命中结果；只用于本轮后缀 */
+    retrieval?: RetrievalResult
   }
 ): string => {
   const input = playerInput.trim()
   const hasSearch = (searchResults?.length ?? 0) > 0
+  const knowledgeText = buildKnowledgeSection(worldOptions?.retrieval, worldOptions?.tokenSaver ?? false)
   if (!card) {
     const memory = sessionMemoryBlock(sessionMemory?.summary ?? [], sessionMemory?.facts ?? [])
-    // 普通聊天：没有卡片就没有世界观与状态，只需要记忆块 + 搜索块 + 玩家输入
-    if (!hasSearch && !memory) {
+    // 普通聊天：没有卡片就没有世界观与状态，只需要记忆块 + 知识库块 + 搜索块 + 玩家输入
+    if (!hasSearch && !memory && !knowledgeText) {
       return input
     }
     const blocks: string[] = []
     if (memory) {
       blocks.push(wrap(TAG.memory, memory))
+    }
+    if (knowledgeText) {
+      blocks.push(wrap(TAG.knowledge, knowledgeText))
     }
     if (hasSearch) {
       blocks.push(
@@ -468,6 +492,7 @@ export const composeTurn = (
     parts.clock !== '' ||
     parts.memory !== '' ||
     parts.worldbook !== '' ||
+    parts.knowledge !== '' ||
     parts.searchResults !== '' ||
     parts.trigger !== ''
   return hasDynamic ? composeUserTurn(input, parts) : input
@@ -519,6 +544,7 @@ export const buildRequestMessages = ({
   worldRuntime,
   tokenSaver,
   fileTexts,
+  retrieval,
 }: {
   history: Message[]
   question: UserMessage
@@ -574,6 +600,13 @@ export const buildRequestMessages = ({
   tokenSaver?: boolean
   /** 文本类附件按 fileId 读取到的 UTF-8 正文，由 store 发请求前读出 */
   fileTexts?: ReadonlyMap<string, string>
+  /**
+   * 本轮知识库检索的回执（故事资料、人物、伏笔、前文）。
+   *
+   * 只用于本轮后缀的 <knowledge> 块；不读存储、不写回历史。
+   * 续写（prefix 存在）时复用上次快照，不重新检索也不重复注入。
+   */
+  retrieval?: RetrievalResult
 }): MessageParam[] => {
   const playerInput = question.content ?? ''
   // 只有客户端搜索模式才允许注入搜索结果；其余模式一律清空
@@ -587,6 +620,7 @@ export const buildRequestMessages = ({
           history,
           worldRuntime,
           tokenSaver,
+          retrieval,
         })
   return toRequestMessages(
     history,

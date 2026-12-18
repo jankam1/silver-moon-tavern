@@ -19,6 +19,9 @@ import {
   type SearchResult,
 } from '../search/providers.js'
 import { extractTag, searchDebug } from '../search/debug.js'
+import { searchKnowledge } from '../retrieval/search.js'
+import type { RetrievalResult } from '../retrieval/types.js'
+import { getRetrievalConfig } from '../settings.js'
 import { buildUserContent, toImagePart, type ImagePart } from './imageInput.js'
 import { isTextAttachment } from './attachmentText.js'
 import { planRequest } from './requestPlan.js'
@@ -2186,6 +2189,13 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
    * 只活在这个函数里，函数返回就丢——绝不给会话或历史留任何痕迹。
    */
   let searchResults: SearchResult[] | undefined
+  /**
+   * 本轮知识库检索的回执（设定 / 人物 / 伏笔 / 前文）。
+   *
+   * 与 searchResults 一样只活在这个函数里：附件重传导致的重发复用同一份结果，
+   * 不给会话或历史留任何痕迹。取消（用户停止）时检索抛出的中止原因照常走外层收尾。
+   */
+  let retrieval: RetrievalResult | undefined
 
   try {
     for (let attempt = 0; ; attempt += 1) {
@@ -2386,6 +2396,44 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         if (filledNotice) {
           filledClockNotices.delete(sessionId)
         }
+        /**
+         * 知识库检索：在组装请求之前、与联网搜索并列地产出候选段落。
+         *
+         * 三条边界：
+         * - 只在非续写时跑一次（续写复用上次快照，不重新检索）；
+         * - 结果只用于本轮后缀的 <knowledge> 块，不进历史、不进存档；
+         * - 任何失败/未配置都自动降级到本地 BM25，BM25 无命中就是空结果，
+         *   绝不因为检索失败拦住对话发送。
+         *
+         * 与联网搜索互不干扰：后者回答「外面发生了什么」，这里回答「故事资料里
+         * 哪些段落与当前场景相关」，各自成块。
+         */
+        if (prepared.prefix === undefined && retrieval === undefined) {
+          // IndexedDB 打不开（隐私模式/存储被禁用）时仍可走纯本地 BM25：db 传 null 即可，
+          // 不因为持久化不可用就丢掉整个检索功能。
+          let retrievalDb: Awaited<ReturnType<typeof db.openChatDB>> | null = null
+          try {
+            retrievalDb = await db.openChatDB()
+          } catch {
+            retrievalDb = null
+          }
+          try {
+            retrieval = await searchKnowledge(card, prepared.history, prepared.question.content, {
+              config: getRetrievalConfig(),
+              db: retrievalDb,
+              signal: controller.signal,
+            })
+          } catch (error) {
+            if (controller.signal.aborted) {
+              throw error
+            }
+            // 最后一道防线：检索出任何意外都按「没有检索结果」继续，不打断生成
+            retrieval = undefined
+          }
+          searchDebug('知识库检索', retrieval
+            ? { method: retrieval.method, hits: retrieval.hits.length, fallback: retrieval.fallbackReason ?? null }
+            : '未产生结果')
+        }
         // 组装本轮请求：动态数据只进最后一条 user，历史保持纯对话。
         /**
          * 本轮计划：模型、思考、工具、走哪条搜索路径。
@@ -2436,6 +2484,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           tokenSaver: useSettings.getState().tokenSaver,
           // 文本类附件的 UTF-8 正文：由组装层拼进 user 文本，绝不生成 document 块
           fileTexts,
+          // 知识库检索到的故事资料：只进本轮后缀的 <knowledge> 块，不写回历史
+          retrieval,
         })
         /**
          * 世界书触发跑一次，把新状态存回会话。
